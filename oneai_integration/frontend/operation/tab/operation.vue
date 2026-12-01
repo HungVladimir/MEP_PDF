@@ -198,18 +198,13 @@
           </template>
         </el-table-column>
 
-        <!-- CỘT: TÀI LIỆU ĐÍNH KÈM (UPLOAD FILE EXCEL) -->
-        <el-table-column label="TÀI LIỆU ĐÍNH KÈM" width="135" align="center">
+        <el-table-column prop="ATTACHMENT_URL" label="TÀI LIỆU ĐÍNH KÈM" min-width="165" show-overflow-tooltip>
           <template #default="{ row }">
-            <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xlsm"
-              :on-change="(file) => handleUploadExcel(file, row)" :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew">
-              <el-button class="btn-upload-file" :size="buttonSize" :loading="row.STATUS === 'RUNNING'"
-                :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew"
-                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
-                <i v-if="row?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
-                {{ row.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload' }}
-              </el-button>
-            </el-upload>
+            <el-input v-if="row.isNew || row.isEditing" v-model="row.ATTACHMENT_URL"
+              :disabled="isSaving" placeholder="Dán link tài liệu…" size="mini" />
+            <a v-else-if="attachmentHref(row.ATTACHMENT_URL)" :href="attachmentHref(row.ATTACHMENT_URL)"
+              target="_blank" rel="noopener noreferrer" :title="row.ATTACHMENT_URL">{{ row.ATTACHMENT_URL }}</a>
+            <span v-else class="text-muted" @dblclick="handleRowDoubleClick(row)">—</span>
           </template>
         </el-table-column>
 
@@ -254,6 +249,20 @@
             </div>
             <span v-else-if="row.REASON" class="text-reason">{{ row.REASON }}</span>
             <span v-else style="color: #909399;">-</span>
+          </template>
+        </el-table-column>
+        <!-- CỘT: NẠP EXCEL ĐỐI SOÁT -->
+        <el-table-column label="UPLOAD" width="135" align="center" fixed="right">
+          <template #default="{ row }">
+            <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xlsm"
+              :on-change="(file) => handleUploadExcel(file, row)" :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing">
+              <el-button class="btn-upload-file" :size="buttonSize" :loading="row.STATUS === 'RUNNING'"
+                :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing"
+                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
+                <i v-if="row?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
+                {{ row.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload' }}
+              </el-button>
+            </el-upload>
           </template>
         </el-table-column>
       </el-table>
@@ -749,7 +758,19 @@ const onGroupChange = (row) => {
 // Bảng dữ liệu & Phân trang
 const tableRef = ref(null)
 const tableData = ref([])
-const editableFields = ['KEYID', 'TASK_NAME', 'PAYMENT_MONTH', 'PIC', 'GROUP_NAME', 'PART_NAME']
+const editableFields = ['KEYID', 'TASK_NAME', 'PAYMENT_MONTH', 'PIC', 'GROUP_NAME', 'PART_NAME', 'ATTACHMENT_URL']
+const attachmentHref = (value) => {
+  if (!value) return ''
+  try {
+    const url = new URL(value)
+    if (['http:', 'https:'].includes(url.protocol) && url.hostname && !url.username && !url.password) {
+      return url.href
+    }
+  } catch {
+    return ''
+  }
+  return ''
+}
 const originalValues = new WeakMap()
 const hasDrafts = computed(() => tableData.value.some(row => row.isNew || row.isEditing))
 
@@ -1267,6 +1288,7 @@ const handleInsert = () => {
     STT: nextStt,
     KEYID: '',
     TASK_NAME: '',
+    ATTACHMENT_URL: '',
     PAYMENT_MONTH: selectedMonth.value || new Date().toISOString().slice(0, 7),
     PIC: loginUser.value || '',
     GROUP_NAME: 'Mes',
@@ -1277,6 +1299,7 @@ const handleInsert = () => {
     isEditing: true
   }
   tableData.value.push(newRow)
+  originalValues.set(tableData.value.at(-1), Object.fromEntries(editableFields.map(field => [field, newRow[field]])))
   ElMessage.info(`Đã thêm 1 dòng mới (STT #${nextStt}) vào cuối bảng. Vui lòng nhập thông tin và bấm [Save].`)
 }
 
@@ -1286,8 +1309,7 @@ const cancelEdits = async () => {
   const rows = tableData.value.filter(row => row.isNew || row.isEditing)
   const changed = rows.some(row => {
     const original = originalValues.get(row)
-    return row.isNew ? Boolean(row.KEYID || row.TASK_NAME)
-      : original && editableFields.some(field => row[field] !== original[field])
+    return original && editableFields.some(field => row[field] !== original[field])
   })
   if (changed) {
     try {
@@ -1332,6 +1354,14 @@ const handleSave = async () => {
     }
   }
 
+  for (const row of modifiedRows) {
+    const url = (row.ATTACHMENT_URL || '').trim()
+    if (url && (!attachmentHref(url) || new TextEncoder().encode(url).length > 2000)) {
+      ElMessage.warning('Link tài liệu phải là HTTP/HTTPS hợp lệ, tối đa 2.000 byte.')
+      return
+    }
+  }
+
   // Kiểm tra trùng lặp Số Công Việc (KEYID)
   for (const r of modifiedRows) {
     if (r.isNew) {
@@ -1366,6 +1396,7 @@ const handleSave = async () => {
         PIC: String(r.PIC || '').trim(),
         PART_NAME: String(r.PART_NAME || '').trim(),
         GROUP_NAME: String(r.GROUP_NAME || '').trim(),
+        ATTACHMENT_URL: (r.ATTACHMENT_URL || '').trim() || null,
         STATUS: r.STATUS || 'WAITING',
         isNew: !!r.isNew
       }))
@@ -1443,7 +1474,7 @@ const handleDownloadFile = async (row) => {
 
   try {
     ElMessage.info("Đang chuẩn bị tải file báo cáo...")
-    const url = `${FASTAPI_BASE_URL}/mep_payment/reports/${encodeURIComponent(row.KEYID)}`
+    const url = `${FASTAPI_BASE_URL}/mep_payment/reports/${encodeURIComponent(row.old_keyid || row.KEYID)}`
     const res = await axios.get(url, { responseType: 'blob' })
     const blobUrl = window.URL.createObjectURL(res.data)
     const disposition = res.headers['content-disposition'] || ''

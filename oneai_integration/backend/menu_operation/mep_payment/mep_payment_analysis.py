@@ -44,6 +44,7 @@ getdata_page = QuerySettings(
         NVL(PROGRESS, 0) AS PROGRESS,
         ERROR_COUNT,
         RESULT_LINK,
+        ATTACHMENT_URL,
         REASON,
         REVIEW_DECISION,
         REVIEW_NOTE,
