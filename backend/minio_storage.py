@@ -8,7 +8,6 @@ Chức năng:
   - Tự động kết nối Minio Client bằng cấu hình từ .env nếu chạy độc lập / local.
   - Quản lý upload / stream / download / delete cho:
       + Báo cáo Excel kết quả ({vendor_stem}_Report.xlsx)
-      + Báo cáo ZIP ({vendor_stem}_Report.zip)
       + Toàn bộ ảnh trích xuất / ảnh bằng chứng (evidence_images, drawings, roi)
       + File cache chi tiết đối soát (detail.json)
   - Cơ chế Graceful Fallback: Nếu MinIO chưa bật hoặc mất kết nối,
@@ -111,7 +110,7 @@ class MinioStorageManager:
         """
         Tạo khóa object chuẩn Posix theo phân cấp tháng:
         mep_payment/[<month>/]<safe_keyid>/<subfolder>/<filename>
-        Ví dụ: mep_payment/2026-11/WOR2510150002/reports/Sample_Report.zip
+        Ví dụ: mep_payment/2026-11/WOR2510150002/reports/Sample_Report.xlsx
         """
         safe_key = str(keyid).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
         sub = subfolder.strip('/') if subfolder else ''
@@ -375,34 +374,22 @@ class MinioStorageManager:
         return None
 
     def find_report_file(self, filename: str) -> Optional[str]:
-        """
-        Tìm file báo cáo (.xlsx hoặc .zip) trên MinIO theo tên file:
-        Hỗ trợ tìm trong mep_payment/<month>/<keyid>/reports/ hoặc mep_payment/reports/.
-        """
-        if not self.is_available() or not filename:
+        """Tìm đúng tên file Excel trong các thư mục báo cáo MinIO."""
+        if not self.is_available() or Path(filename).suffix.lower() != ".xlsx":
             return None
 
-        # 1. Thử trong thư mục reports cũ
-        candidates = [
-            f"{MINIO_PREFIX}/reports/{filename}",
-            f"{MINIO_PREFIX}/reports/{filename.replace('.zip', '.xlsx')}" if filename.endswith('.zip') else f"{MINIO_PREFIX}/reports/{filename.replace('.xlsx', '.zip')}"
-        ]
-        for c in candidates:
-            if self.object_exists(c):
-                return c
+        key = f"{MINIO_PREFIX}/reports/{filename}"
+        if self.object_exists(key):
+            return key
 
-        # 2. Quét tìm trong toàn bộ MinIO
         try:
-            target_name = Path(filename).name.lower()
-            alt_name = target_name.replace(".zip", ".xlsx") if target_name.endswith(".zip") else target_name.replace(".xlsx", ".zip")
-            all_objs = self.client.list_objects(self.bucket_name, prefix=f"{MINIO_PREFIX}/", recursive=True)
-            for obj in all_objs:
-                fname = Path(obj.object_name).name.lower()
-                if fname in (target_name, alt_name):
+            objects = self.client.list_objects(self.bucket_name, prefix=f"{MINIO_PREFIX}/", recursive=True)
+            for obj in objects:
+                path = Path(obj.object_name)
+                if path.parent.name == "reports" and path.name == filename:
                     return obj.object_name
         except Exception:
             pass
-
         return None
 
     def object_exists(self, object_key: str) -> bool:

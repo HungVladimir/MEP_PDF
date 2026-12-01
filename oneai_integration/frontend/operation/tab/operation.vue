@@ -41,16 +41,16 @@
 
     <!-- 2. THANH TÌM KIẾM & BỘ LỌC (TOP FILTER FLUID RESPONSIVE) -->
     <div class="toolbar">
-      <el-select v-model="selectedStatus" placeholder="Chọn Trạng Thái" clearable class="toolbar-select">
+      <el-select v-model="selectedStatus" placeholder="Chọn Trạng Thái" clearable class="toolbar-select" :disabled="hasDrafts">
         <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
 
       <el-date-picker v-model="selectedMonth" type="month" placeholder="Chọn Tháng Kiểm Tra" value-format="YYYY-MM"
-        class="toolbar-date" />
+        class="toolbar-date" :disabled="hasDrafts" />
 
       <!-- THANH TÌM KIẾM ĐA NĂNG MỤC 8 (OMNI SEARCH: WO, TÊN CV, PIC, BỘ PHẬN) -->
       <el-input v-model="searchKeyword" placeholder="Tìm theo số WO, tên công việc, người phụ trách, bộ phận..." clearable class="toolbar-search" style="width: 380px;"
-        @keydown.enter="submitSearch" @clear="submitSearch"
+        :disabled="hasDrafts" @keydown.enter="submitSearch" @clear="submitSearch"
         @compositionstart="beginSearchComposition" @compositionend="endSearchComposition" />
     </div>
 
@@ -67,7 +67,7 @@
 
       <div class="action-buttons">
         <!-- 1. NÚT RELOAD (LÀM MỚI BẢNG) -->
-        <el-button :size="buttonSize" class="btn-reload" :loading="isLoading" @click="submitSearch">
+        <el-button :size="buttonSize" class="btn-reload" :disabled="hasDrafts" :loading="isLoading" @click="submitSearch">
           <i class="bi bi-arrow-repeat me-1"></i> Reload
         </el-button>
 
@@ -81,6 +81,10 @@
           <i class="bi bi-floppy me-1"></i> Save
         </el-button>
 
+        <el-button v-if="canEdit" :size="buttonSize" :disabled="!hasDrafts || isSaving" @click="cancelEdits">
+          Hủy chỉnh sửa
+        </el-button>
+
         <!-- 4. NÚT EXPORT (.CSV) -->
         <el-button :size="buttonSize" class="btn-export" @click="handleExportCsv">
           <i class="bi bi-box-arrow-in-down me-1"></i> Export (.csv)
@@ -90,7 +94,7 @@
         <span v-if="canDelete" class="btn-divider"></span>
 
         <!-- 5. NÚT DELETE (XÓA DÒNG - CHỈ HIỂN THỊ KHI CÓ QUYỀN XÓA) -->
-        <el-button v-if="canDelete" type="danger" :size="buttonSize" class="btn-delete" :disabled="selectedRows.length === 0"
+        <el-button v-if="canDelete" type="danger" :size="buttonSize" class="btn-delete" :disabled="hasDrafts || selectedRows.length === 0"
           @click="handleDelete">
           <i class="bi bi-dash-circle me-1"></i> Delete
         </el-button>
@@ -110,7 +114,7 @@
         <!-- CỘT: SỐ CÔNG VIỆC (SỐ WO) - DOUBLE-CLICK CHỈNH SỬA TRỰC TIẾP TRÊN Ô -->
         <el-table-column prop="KEYID" label="SỐ CÔNG VIỆC (WO)" width="165" sortable align="center" fixed="left">
           <template #default="{ row }">
-            <el-input v-if="row.isNew || row.isEditing" v-model="row.KEYID" placeholder="Nhập số WO..." size="mini"
+            <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.KEYID" placeholder="Nhập số WO..." size="mini"
               class="inline-input" @focus="handleKeyidFocus(row)" />
             <span v-else class="font-bold font-mono text-wo-code cursor-pointer"
               @dblclick="startEditKeyid(row)"
@@ -121,7 +125,7 @@
         <!-- CỘT: TÊN CÔNG VIỆC (TĂNG ĐỘ RỘNG ĐỂ KHÔNG BỊ RỚT DÒNG) -->
         <el-table-column prop="TASK_NAME" label="TÊN CÔNG VIỆC" min-width="260">
           <template #default="{ row }">
-            <el-input v-if="row.isNew || row.isEditing" v-model="row.TASK_NAME" placeholder="Tên công việc..."
+            <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.TASK_NAME" placeholder="Tên công việc..."
               size="mini" class="inline-input" />
             <span v-else class="cell-text" @dblclick="handleRowDoubleClick(row)" title="Bấm đúp chuột để chỉnh sửa">{{
               row.TASK_NAME || '-' }}</span>
@@ -132,7 +136,7 @@
         <el-table-column prop="PAYMENT_MONTH" label="THÁNG KT" width="125" align="center" sortable>
           <template #default="{ row }">
             <el-date-picker v-if="row.isNew || row.isEditing" v-model="row.PAYMENT_MONTH" type="month"
-              placeholder="YYYY-MM" value-format="YYYY-MM" size="mini" :disabled="row.STATUS === 'RUNNING'"
+              placeholder="YYYY-MM" value-format="YYYY-MM" size="mini" :disabled="isSaving || row.STATUS === 'RUNNING'"
               class="inline-input" style="width: 100%" />
             <span v-else class="cell-text" :class="{ 'cursor-not-allowed': row.STATUS === 'RUNNING' }"
               @dblclick="handleMonthDoubleClick(row)"
@@ -145,7 +149,7 @@
         <!-- CỘT: NGƯỜI PHỤ TRÁCH (PIC) -->
         <el-table-column prop="PIC" label="NGƯỜI PHỤ TRÁCH" width="130" align="center">
           <template #default="{ row }">
-            <el-input v-if="row.isNew || row.isEditing" v-model="row.PIC" placeholder="PIC..." size="mini"
+            <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.PIC" placeholder="PIC..." size="mini"
               class="inline-input" />
             <span v-else class="cell-text" @dblclick="handleRowDoubleClick(row)" title="Bấm đúp chuột để chỉnh sửa">{{
               row.PIC || '-' }}</span>
@@ -155,7 +159,7 @@
         <!-- CỘT: GROUP (CHỌN GROUP ĐỂ LỌC PART TƯƠNG ỨNG) -->
         <el-table-column prop="GROUP_NAME" label="GROUP" width="160" align="center">
           <template #default="{ row }">
-            <el-select v-if="row.isNew || row.isEditing" v-model="row.GROUP_NAME" placeholder="Chọn Group..."
+            <el-select v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.GROUP_NAME" placeholder="Chọn Group..."
               size="mini" filterable clearable @change="onGroupChange(row)">
               <el-option v-for="g in groupOptions" :key="g.value" :label="g.label" :value="g.value" />
             </el-select>
@@ -168,7 +172,7 @@
         <!-- CỘT: PART (PHỤ THUỘC VÀO GROUP ĐÃ CHỌN) -->
         <el-table-column prop="PART_NAME" label="PART" width="170" align="center">
           <template #default="{ row }">
-            <el-select v-if="row.isNew || row.isEditing" v-model="row.PART_NAME"
+            <el-select v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.PART_NAME"
               :placeholder="row.GROUP_NAME ? 'Chọn Part...' : 'Chọn Group trước'" size="mini" filterable clearable>
               <el-option v-for="p in getPartsByGroup(row.GROUP_NAME)" :key="p.value" :label="p.label"
                 :value="p.value" />
@@ -238,7 +242,7 @@
               <!-- Nút tải file báo cáo -->
               <div v-if="row.RESULT_LINK" style="margin-bottom: 3px;">
                 <el-button type="text" size="small" class="download-btn" @click="handleDownloadFile(row)">
-                  📥 Tải Báo Cáo (.zip)
+                  📥 Tải báo cáo Excel
                 </el-button>
               </div>
             </div>
@@ -257,7 +261,7 @@
       <!-- 5. THANH PHÂN TRANG -->
       <div class="pagination-bar">
         <el-button size="small" @click="goFirst" :disabled="page === 1">First</el-button>
-        <el-pagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[20, 30, 50, 100]"
+        <el-pagination :disabled="hasDrafts" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="[20, 30, 50, 100]"
           :total="total" layout="total, sizes, prev, pager, next, jumper" @current-change="handlePageChange"
           @size-change="handleSizeChange" />
         <el-button size="small" @click="goLast" :disabled="page >= totalPages">Last</el-button>
@@ -505,7 +509,7 @@
               plain
               @click="handleDownloadFile(currentTask)"
             >
-              <i class="bi bi-cloud-arrow-down me-1"></i> Tải Báo Cáo (.zip)
+              <i class="bi bi-cloud-arrow-down me-1"></i> Tải báo cáo Excel
             </el-button>
 
             <el-button 
@@ -745,6 +749,18 @@ const onGroupChange = (row) => {
 // Bảng dữ liệu & Phân trang
 const tableRef = ref(null)
 const tableData = ref([])
+const editableFields = ['KEYID', 'TASK_NAME', 'PAYMENT_MONTH', 'PIC', 'GROUP_NAME', 'PART_NAME']
+const originalValues = new WeakMap()
+const hasDrafts = computed(() => tableData.value.some(row => row.isNew || row.isEditing))
+
+const beginEdit = (row) => {
+  if (isSaving.value) return
+  if (!row.isNew && !originalValues.has(row)) {
+    originalValues.set(row, Object.fromEntries(editableFields.map(field => [field, row[field]])))
+    row.old_keyid = row.KEYID
+  }
+  row.isEditing = true
+}
 
 // Bắt đầu sửa Số WO trực tiếp trên ô bảng (Mục 1)
 const handleKeyidFocus = (row) => {
@@ -758,7 +774,7 @@ const handleRowDoubleClick = (row) => {
     ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép chỉnh sửa dữ liệu.')
     return
   }
-  row.isEditing = true
+  beginEdit(row)
 }
 
 const handleMonthDoubleClick = (row) => {
@@ -770,7 +786,7 @@ const handleMonthDoubleClick = (row) => {
     ElMessage.warning('Không thể đổi tháng khi AI đang chạy!')
     return
   }
-  row.isEditing = true
+  beginEdit(row)
 }
 
 const startEditKeyid = (row) => {
@@ -785,7 +801,7 @@ const startEditKeyid = (row) => {
   if (!row.old_keyid && !row.isNew) {
     row.old_keyid = row.KEYID
   }
-  row.isEditing = true
+  beginEdit(row)
 }
 const selectedRows = ref([])
 const page = ref(1)
@@ -838,8 +854,7 @@ const startSmartPollingIfNeeded = () => {
     }
 
     // Nếu người dùng đang thêm dòng mới (isNew), tạm ngưng không đè dữ liệu
-    const hasNewRow = tableData.value.some(r => r.isNew)
-    if (hasNewRow) return
+    if (hasDrafts.value) return
 
     const revision = searchRevision
     try {
@@ -849,7 +864,7 @@ const startSmartPollingIfNeeded = () => {
         selectedMonth.value || 'ALL',
         appliedSearchKeyword
       )
-      if (revision !== searchRevision) return
+      if (revision !== searchRevision || hasDrafts.value) return
       if (Array.isArray(data)) {
         let processed = data
         if (selectedStatus.value === 'OK') {
@@ -895,6 +910,7 @@ const startSmartPollingIfNeeded = () => {
 
 // 1. TẢI DỮ LIỆU TỪ BACKEND
 const loadData = async () => {
+  if (hasDrafts.value) return
   const revision = searchRevision
   try {
     const data = await get_data_page(
@@ -903,7 +919,7 @@ const loadData = async () => {
       selectedMonth.value || 'ALL',
       appliedSearchKeyword
     )
-    if (revision !== searchRevision) return
+    if (revision !== searchRevision || hasDrafts.value) return
     let processed = data || []
 
     // Client-side fallback bảo vệ 2 lớp: Nếu backend cũ trả về tất cả COMPLETED khi filter OK/ERR
@@ -992,6 +1008,7 @@ const loadKpiSummary = async () => {
 }
 
 const handleReload = async () => {
+  if (hasDrafts.value) return
   const revision = searchRevision
   isLoading.value = true
   try {
@@ -1002,7 +1019,7 @@ const handleReload = async () => {
 }
 
 const submitSearch = (event) => {
-  if (isSearchComposing || event?.isComposing || event?.keyCode === 229) return
+  if (hasDrafts.value || isSearchComposing || event?.isComposing || event?.keyCode === 229) return
   clearTimeout(searchTimer)
   const keyword = searchKeyword.value.trim() || 'ALL'
   if (keyword !== appliedSearchKeyword) {
@@ -1016,7 +1033,7 @@ const submitSearch = (event) => {
 const scheduleSearch = () => {
   clearTimeout(searchTimer)
   const keyword = searchKeyword.value.trim() || 'ALL'
-  if (!isSearchComposing && keyword !== appliedSearchKeyword) {
+  if (!hasDrafts.value && !isSearchComposing && keyword !== appliedSearchKeyword) {
     searchTimer = setTimeout(submitSearch, SEARCH_DELAY_MS)
   }
 }
@@ -1032,6 +1049,7 @@ const endSearchComposition = () => {
 }
 
 const handleKpiFilter = (statusKey) => {
+  if (hasDrafts.value) return
   activeKpiFilter.value = statusKey
   if (statusKey === 'ALL') {
     selectedStatus.value = ''
@@ -1234,6 +1252,7 @@ const handleSelectionChange = (selection) => {
 
 // 6. THAO TÁC INSERT (THÊM DÒNG MỚI VÀO CUỐI BẢNG)
 const handleInsert = () => {
+  if (isSaving.value) return
   if (!canEdit.value) {
     ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép thêm dòng mới.')
     return
@@ -1258,12 +1277,42 @@ const handleInsert = () => {
     isEditing: true
   }
   tableData.value.push(newRow)
-  total.value = Math.max(Number(total.value || 0) + 1, nextStt)
   ElMessage.info(`Đã thêm 1 dòng mới (STT #${nextStt}) vào cuối bảng. Vui lòng nhập thông tin và bấm [Save].`)
 }
 
 // 7. THAO TÁC SAVE (LƯU CÁC DÒNG MỚI HOẶC SỬA XUỐNG DB)
+const cancelEdits = async () => {
+  if (isSaving.value || !hasDrafts.value) return
+  const rows = tableData.value.filter(row => row.isNew || row.isEditing)
+  const changed = rows.some(row => {
+    const original = originalValues.get(row)
+    return row.isNew ? Boolean(row.KEYID || row.TASK_NAME)
+      : original && editableFields.some(field => row[field] !== original[field])
+  })
+  if (changed) {
+    try {
+      await ElMessageBox.confirm('Bỏ các chỉnh sửa chưa lưu trên trang này?', 'Hủy chỉnh sửa', {
+        confirmButtonText: 'Bỏ chỉnh sửa', cancelButtonText: 'Tiếp tục sửa', type: 'warning'
+      })
+    } catch {
+      return
+    }
+  }
+  for (const row of rows) {
+    const original = originalValues.get(row)
+    if (original) Object.assign(row, original)
+    originalValues.delete(row)
+    delete row.old_keyid
+    row.isEditing = false
+  }
+  for (const row of selectedRows.value.filter(row => row.isNew)) {
+    tableRef.value?.toggleRowSelection(row, false)
+  }
+  tableData.value = tableData.value.filter(row => !row.isNew)
+}
+
 const handleSave = async () => {
+  if (isSaving.value) return
   if (!canEdit.value) {
     ElMessage.error('Tài khoản chỉ có quyền xem (Viewer), không được phép lưu chỉnh sửa.')
     return
@@ -1322,6 +1371,12 @@ const handleSave = async () => {
       }))
     }
     const res = await axios.post(`${FASTAPI_BASE_URL}/mep_payment/save_rows`, payload)
+    for (const row of modifiedRows) {
+      row.isNew = false
+      row.isEditing = false
+      delete row.old_keyid
+      originalValues.delete(row)
+    }
     ElMessage.success(res.data?.message || "Lưu dữ liệu thành công!")
     await handleReload()
   } catch (err) {
@@ -1334,6 +1389,10 @@ const handleSave = async () => {
 
 // 8. THAO TÁC DELETE (XÓA CÁC DÒNG ĐƯỢC CHỌN)
 const handleDelete = async () => {
+  if (hasDrafts.value) {
+    ElMessage.warning("Hãy lưu hoặc hủy chỉnh sửa trước khi xóa hồ sơ.")
+    return
+  }
   if (!canDelete.value) {
     ElMessage.error('Tài khoản chỉ có quyền xem (Viewer), không được phép xóa dữ liệu.')
     return
@@ -1384,16 +1443,14 @@ const handleDownloadFile = async (row) => {
 
   try {
     ElMessage.info("Đang chuẩn bị tải file báo cáo...")
-    const url = row.RESULT_LINK.startsWith('http')
-      ? row.RESULT_LINK
-      : `${FASTAPI_BASE_URL}${row.RESULT_LINK}`
-
+    const url = `${FASTAPI_BASE_URL}/mep_payment/reports/${encodeURIComponent(row.KEYID)}`
     const res = await axios.get(url, { responseType: 'blob' })
-    const contentType = res.headers['content-type'] || 'application/zip'
-    const blob = new Blob([res.data], { type: contentType })
-    const blobUrl = window.URL.createObjectURL(blob)
-
-    const filename = row.RESULT_LINK.split('/').pop() || `Bao_Cao_${row.KEYID}.zip`
+    const blobUrl = window.URL.createObjectURL(res.data)
+    const disposition = res.headers['content-disposition'] || ''
+    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+    const quotedName = disposition.match(/filename="?([^";]+)"?/i)
+    const filename = encodedName ? decodeURIComponent(encodedName[1])
+      : quotedName?.[1] || `Bao_Cao_${row.KEYID}.xlsx`
     const link = document.createElement('a')
     link.href = blobUrl
     link.download = filename
@@ -1404,8 +1461,16 @@ const handleDownloadFile = async (row) => {
 
     ElMessage.success("Tải file thành công!")
   } catch (err) {
-    console.error("Lỗi download file:", err)
-    ElMessage.error("Không thể tải file báo cáo. Vui lòng kiểm tra lại server!")
+    const data = err.response?.data
+    let message = data?.detail
+    if (data instanceof Blob) {
+      try {
+        message = JSON.parse(await data.text()).detail
+      } catch {
+        // Use the default message for non-JSON responses.
+      }
+    }
+    ElMessage.error(message || 'Không thể tải báo cáo Excel.')
   }
 }
 
@@ -1622,10 +1687,10 @@ onUnmounted(() => {
 })
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize.value)))
-const handlePageChange = (p) => { page.value = p; loadData(); }
-const handleSizeChange = (s) => { pageSize.value = s; page.value = 1; loadData(); }
-const goFirst = () => { if (page.value > 1) { page.value = 1; loadData(); } }
-const goLast = () => { if (page.value < totalPages.value) { page.value = totalPages.value; loadData(); } }
+const handlePageChange = (p) => { if (!hasDrafts.value) { page.value = p; loadData() } }
+const handleSizeChange = (s) => { if (!hasDrafts.value) { pageSize.value = s; page.value = 1; loadData() } }
+const goFirst = () => { if (!hasDrafts.value && page.value > 1) { page.value = 1; loadData(); } }
+const goLast = () => { if (!hasDrafts.value && page.value < totalPages.value) { page.value = totalPages.value; loadData(); } }
 
 watch(searchKeyword, scheduleSearch)
 

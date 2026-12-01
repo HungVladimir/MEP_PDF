@@ -2,7 +2,7 @@ import os
 import sys
 import shutil
 import time
-import zipfile
+from urllib.parse import quote
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,7 +16,7 @@ from engine import run_mep_pipeline
 from sql import (
     update_task_status, update_review_decision, batch_upsert_tasks,
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
-    get_task_status
+    get_task_status, get_task_report_link
 )
 from minio_storage import minio_storage, MINIO_PREFIX
 from detail_builder import safe_id
@@ -230,19 +230,8 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
             status_callback=on_pipeline_progress,
             evidence_dir=str(evidence_dir)
         )
-
-        # ĐÓNG GÓI .ZIP ĐỂ LƯU TRỮ VÀ TẢI VỀ BÁO CÁO
-        file_name = os.path.basename(final_excel_path)
-        zip_name = f"{Path(file_name).stem}.zip"
-        zip_path = FINAL_REPORT_DIR / zip_name
-        try:
-            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zf:
-                zf.write(final_excel_path, arcname=file_name)
-            download_link = f"/mep_payment/files/{zip_name}"
-            print(f"📦 [ZIP Archive] Đã nén báo cáo thành công: {zip_name}")
-        except Exception as z_err:
-            print(f"⚠️ [ZIP Warning] Lỗi nén zip, dùng link excel: {z_err}")
-            download_link = f"/mep_payment/files/{file_name}"
+        file_name = Path(final_excel_path).name
+        download_link = f"/mep_payment/files/{file_name}"
 
         # TRÍCH XUẤT VÀ LƯU CHI TIẾT ĐỐI SOÁT (JSON CACHE CHO MODAL DIALOG)
         error_count = 0
@@ -269,7 +258,7 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
             conclusion_logs = [
                 f"[KẾT LUẬN] Đã đối soát xong: Phát hiện {error_count} sai lệch chi tiết.",
                 f"[BÁO CÁO] File Excel kết quả: {os.path.basename(final_excel_path)}",
-                f"[LƯU TRỮ] File nén phục vụ tải về: {zip_name}"
+                f"[LƯU TRỮ] File Excel phục vụ tải về: {file_name}"
             ]
             full_logs = list(tee.log_lines) + conclusion_logs
             if detail_data:
@@ -292,11 +281,7 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
         # ĐỒNG BỘ TOÀN BỘ KẾT QUẢ LÊN MINIO STORAGE THEO THÁNG (mep_payment/<month>/<keyid>/...)
         if minio_storage.is_available():
             try:
-                # 1. Upload ZIP & Excel Báo cáo vào đúng folder tháng của task (Không upload bản copy mồ côi nữa)
-                if zip_path.exists():
-                    zip_obj_key = minio_storage.get_obj_key(
-                        keyid, "reports", zip_name, month=payment_month)
-                    minio_storage.upload_file(zip_path, zip_obj_key, "application/zip")
+                # 1. Upload báo cáo Excel của hồ sơ
                 if Path(final_excel_path).exists():
                     excel_obj_key = minio_storage.get_obj_key(
                         keyid, "reports", file_name, month=payment_month)
@@ -323,7 +308,7 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
                     minio_storage.upload_bytes(json_bytes, detail_obj_key, "application/json")
 
                 print(
-                    f"☁️ [MinIO Storage] Đã đồng bộ lên MinIO ({payment_month}/{keyid}): Báo cáo={zip_name}, Ảnh={uploaded_count} files")
+                    f"☁️ [MinIO Storage] Đã đồng bộ lên MinIO ({payment_month}/{keyid}): Báo cáo={file_name}, Ảnh={uploaded_count} files")
             except Exception as minio_sync_err:
                 print(
                     f"⚠️ [MinIO Sync Warning] Lỗi đồng bộ MinIO: {minio_sync_err}")
@@ -453,86 +438,72 @@ async def upload_excel_task(
         await file.close()
 
 
-@app.get("/mep_payment/files/{keyid}/{filename}")
-async def download_task_report_file(keyid: str, filename: str):
-    """Phục vụ tải file Báo cáo theo mã WO (Hỗ trợ cấu trúc mep_payment/<month>/<keyid>/reports/)."""
-    if minio_storage.is_available():
-        month = get_task_payment_month(keyid)
-        m_key = minio_storage.find_task_object(keyid, "reports", filename, month=month)
-        if not m_key:
-            alt_fname = filename.replace('.zip', '.xlsx') if filename.endswith('.zip') else filename.replace('.xlsx', '.zip')
-            m_key = minio_storage.find_task_object(keyid, "reports", alt_fname, month=month)
-        if m_key:
-            minio_resp = minio_storage.open_object(m_key)
-            if minio_resp:
-                actual_fname = Path(m_key).name
-                is_zip = actual_fname.lower().endswith(".zip")
-                media_type = "application/zip" if is_zip else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                return StreamingResponse(
-                    minio_storage.stream_object(minio_resp),
-                    media_type=media_type,
-                    headers={
-                        "Content-Disposition": f"attachment; filename={actual_fname}",
-                        "Access-Control-Expose-Headers": "Content-Disposition"
-                    }
-                )
+REPORT_XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-    return await download_report_file(filename)
+
+def validate_report_filename(filename: str):
+    if "/" in filename or "\\" in filename or ":" in filename or Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(status_code=404, detail="Chưa có file Excel báo cáo cho hồ sơ này.")
+
+
+def stream_excel_report(object_key: str | None, filename: str):
+    if not object_key:
+        return None
+    response = minio_storage.open_object(object_key)
+    if response:
+        return StreamingResponse(
+            minio_storage.stream_object(response),
+            media_type=REPORT_XLSX_TYPE,
+            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+        )
+    return None
+
+
+def local_excel_report(filename: str):
+    path = FINAL_REPORT_DIR / filename
+    if path.is_file() and path.resolve().parent == FINAL_REPORT_DIR.resolve():
+        return FileResponse(path, filename=filename, media_type=REPORT_XLSX_TYPE)
+    raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel. Vui lòng chạy lại hồ sơ.")
+
+
+def get_excel_report(keyid: str, requested_filename: str | None = None):
+    link, month, unique_link = get_task_report_link(keyid)
+    prefix = "/mep_payment/files/"
+    filename = link[len(prefix):] if link and link.startswith(prefix) else ""
+    validate_report_filename(filename)
+    if requested_filename is not None and filename != requested_filename:
+        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
+
+    if minio_storage.is_available():
+        key = minio_storage.find_task_object(keyid, "reports", filename, month=month)
+        response = stream_excel_report(key, filename)
+        if response is not None:
+            return response
+
+    if unique_link:
+        return local_excel_report(filename)
+    raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
+
+
+@app.get("/mep_payment/reports/{keyid}")
+def download_excel_report(keyid: str):
+    return get_excel_report(keyid)
+
+
+@app.get("/mep_payment/files/{keyid}/{filename}")
+def download_task_report_file(keyid: str, filename: str):
+    validate_report_filename(filename)
+    return get_excel_report(keyid, filename)
 
 
 @app.get("/mep_payment/files/{filename}")
-async def download_report_file(filename: str):
-    """Phục vụ tải file Báo cáo 2 Sheet về máy (Hỗ trợ cả .zip và .xlsx từ MinIO hoặc Local Disk)."""
-    # 1. Kiểm tra ưu tiên trong MinIO Storage (Tìm kiếm thông minh trên MinIO)
+def download_report_file(filename: str):
+    validate_report_filename(filename)
     if minio_storage.is_available():
-        m_key = minio_storage.find_report_file(filename)
-        if m_key:
-            minio_resp = minio_storage.open_object(m_key)
-            if minio_resp:
-                actual_fname = Path(m_key).name
-                is_zip = actual_fname.lower().endswith(".zip")
-                media_type = "application/zip" if is_zip else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                return StreamingResponse(
-                    minio_storage.stream_object(minio_resp),
-                    media_type=media_type,
-                    headers={
-                        "Content-Disposition": f"attachment; filename={actual_fname}",
-                        "Access-Control-Expose-Headers": "Content-Disposition"
-                    }
-                )
-
-    # 2. Fallback sang Local Disk nếu MinIO không có hoặc offline
-    file_path = FINAL_REPORT_DIR / filename
-
-    # Cơ chế fallback tự tìm file tương ứng nếu khác đuôi
-    if not file_path.exists():
-        if filename.endswith(".zip"):
-            alt_path = FINAL_REPORT_DIR / filename.replace(".zip", ".xlsx")
-            if alt_path.exists():
-                file_path = alt_path
-                filename = alt_path.name
-        elif filename.endswith(".xlsx"):
-            alt_path = FINAL_REPORT_DIR / filename.replace(".xlsx", ".zip")
-            if alt_path.exists():
-                file_path = alt_path
-                filename = alt_path.name
-
-    if not file_path.exists():
-        raise HTTPException(
-            status_code=404, detail="File báo cáo không tồn tại.")
-
-    is_zip = filename.lower().endswith(".zip")
-    media_type = "application/zip" if is_zip else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-
-    return FileResponse(
-        path=str(file_path),
-        filename=filename,
-        media_type=media_type,
-        headers={
-            "Content-Disposition": f"attachment; filename={filename}",
-            "Access-Control-Expose-Headers": "Content-Disposition"
-        }
-    )
+        response = stream_excel_report(minio_storage.find_report_file(filename), filename)
+        if response is not None:
+            return response
+    return local_excel_report(filename)
 
 
 @app.post("/mep_payment/save_rows")

@@ -139,6 +139,25 @@ def get_task_payment_month(keyid: str) -> Optional[str]:
         return None
 
 
+def get_task_report_link(keyid: str):
+    query = """
+        SELECT T.RESULT_LINK, T.PAYMENT_MONTH,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS O
+                WHERE O.KEYID <> T.KEYID
+                  AND LOWER(O.RESULT_LINK) = LOWER(T.RESULT_LINK)
+            ) THEN 0 ELSE 1 END
+        FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS T
+        WHERE T.KEYID = :KEYID
+    """
+    conn = get_cur()
+    try:
+        rows = conn.execute(sql=query, params={"KEYID": keyid.strip()}, res=result_type.TUPLE)
+        return rows[0] if rows else (None, None, 0)
+    finally:
+        conn.close()
+
+
 def insert_task(cur, r: dict):
     """Thêm 1 dòng mới vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Chỉ INSERT)."""
     sql = """
