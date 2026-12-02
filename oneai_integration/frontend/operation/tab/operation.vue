@@ -1118,7 +1118,9 @@ const openDetailModal = async (row) => {
       match_rate: data.match_rate || '',
       sheet: data.sheet || '1. Đối Soát Bản Vẽ',
       errors: Array.isArray(data.errors) ? data.errors : [],
-      groups: Array.isArray(data.groups) ? data.groups : [],
+      groups: Array.isArray(data.groups)
+        ? [...data.groups].sort((a, b) => Number(b.error_count > 0) - Number(a.error_count > 0))
+        : [],
       images: Array.isArray(data.images) ? data.images : [],
       logs: Array.isArray(data.logs) ? data.logs : []
     }
