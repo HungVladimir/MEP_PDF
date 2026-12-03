@@ -107,7 +107,7 @@ def cfb_streams(data: bytes):
 # --------------------------------------------------------------------------
 
 
-def extract_pdfs_from_excel(excel_path, out_drawings_dir, out_gatepass_dir):
+def extract_pdfs_from_excel(excel_path, out_drawings_dir, out_gatepass_dir, drawing_issues=None):
     """
     Tiền xử lý (Pre-processor): Giải nén file Excel, đọc cấu trúc XML,
     tìm và lôi các file PDF đính kèm (OLE Objects) trong các Sheet quy định.
@@ -208,6 +208,9 @@ def extract_pdfs_from_excel(excel_path, out_drawings_dir, out_gatepass_dir):
                                         f"   [+] Móc thành công PDF từ Sheet '{sheet_name}' -> {out_pdf_name}")
                                     extracted_count += 1
                                     idx += 1
+                                    continue
+                            if target_dir == out_drawings_dir and drawing_issues is not None:
+                                drawing_issues.append((None, f"Không tách được tệp {embed_filename} trong Sheet '{sheet_name}'."))
 
             if extracted_count > 0:
                 print(
@@ -217,6 +220,8 @@ def extract_pdfs_from_excel(excel_path, out_drawings_dir, out_gatepass_dir):
 
     except Exception as e:
         print(f"⚠️ Cảnh báo: Lỗi khi trích xuất PDF từ Excel: {e}")
+        if drawing_issues is not None:
+            drawing_issues.append((None, "Không đọc đủ tệp PDF nhúng trong Excel."))
 
     return extracted_count
 
@@ -257,8 +262,9 @@ def run_mep_pipeline(
         # BƯỚC 0: TRÍCH XUẤT PDF
         update_status(
             "BƯỚC 0: Đang quét file Excel trích xuất PDF đính kèm...", 0.05)
+        drawing_issues = []
         extract_pdfs_from_excel(
-            vendor_excel_path, pdf_drawing_dir, pdf_gatepass_dir)
+            vendor_excel_path, pdf_drawing_dir, pdf_gatepass_dir, drawing_issues)
 
         # BƯỚC 1: XỬ LÝ PDF VÀ GỌI AI VISION
         update_status("BƯỚC 1/4: Đang đọc hồ sơ PDF bằng AI Vision...", 0.15)
@@ -283,15 +289,27 @@ def run_mep_pipeline(
         existing_csv_drawings = glob.glob(
             os.path.join(csv_drawing_dir, "*.csv"))
         if skip_existing and len(existing_csv_drawings) > 0:
+            drawing_issues.append((None, "Dùng lại CSV, chưa xác nhận đã đọc đủ các trang PDF."))
             update_status(
                 f"-> ⚡ Đã có {len(existing_csv_drawings)} CSV Bản vẽ. Bỏ qua gọi AI...", 0.25)
         else:
+            seen_drawings = set()
             for i, pdf_path in enumerate(pdf_drawings):
-                progress = 0.15 + (i / max(1, len(pdf_drawings))) * 0.15
-                update_status(
-                    f"Đang bóc tách Bản vẽ ({i+1}/{len(pdf_drawings)}): {os.path.basename(pdf_path)}", progress)
-                pdf_extractor.process_single_pdf(
-                    pdf_path, force_mode="drawing", out_drawing_dir=csv_drawing_dir, out_img_dir=evidence_dir)
+                def page_progress(page, total):
+                    fraction = (i + (page - 1) / total) / len(pdf_drawings)
+                    update_status(
+                        f"Đang bóc tách trang {page}/{total} · {os.path.basename(pdf_path)}",
+                        0.15 + fraction * 0.15
+                    )
+
+                try:
+                    pdf_extractor.process_single_pdf(
+                        pdf_path, force_mode="drawing", out_drawing_dir=csv_drawing_dir,
+                        out_img_dir=evidence_dir, drawing_issues=drawing_issues,
+                        page_progress=page_progress, seen_drawings=seen_drawings)
+                except Exception as error:
+                    print(f"⚠️ Lỗi đọc PDF {os.path.basename(pdf_path)}: {error}")
+                    drawing_issues.append((None, f"Không đọc hết PDF {os.path.basename(pdf_path)}."))
 
         # 1B. Xử lý Gate Pass (Biên bản vật tư mang vào)
         existing_csv_gp = glob.glob(os.path.join(csv_gatepass_dir, "*.csv"))
@@ -345,7 +363,8 @@ def run_mep_pipeline(
             df_vendor=df_vendor,
             output_excel_path=final_excel_path,
             drawing_columns=drawing_list,
-            dict_gatepass=dict_gatepass
+            dict_gatepass=dict_gatepass,
+            drawing_issues=drawing_issues
         )
 
         total_time = time.time() - start_time

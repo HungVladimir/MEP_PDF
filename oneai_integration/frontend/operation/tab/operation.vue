@@ -187,6 +187,7 @@
         <el-table-column prop="STATUS" label="TRẠNG THÁI" width="135" align="center" sortable>
           <template #default="{ row }">
             <el-tag v-if="row.STATUS === 'COMPLETED'" type="success" effect="light">Hoàn Tất</el-tag>
+            <el-tag v-else-if="row.STATUS === 'INCOMPLETE'" type="warning">Chưa đủ dữ liệu</el-tag>
             <div v-else-if="row.STATUS === 'RUNNING'" class="progress-cell">
               <el-tag type="warning" effect="dark" size="mini">Đang Xử Lý</el-tag>
               <el-progress :percentage="Number(row.PROGRESS) || 0" :stroke-width="6" :show-text="true"
@@ -223,6 +224,12 @@
                 {{ Number(row.ERROR_COUNT) === 0 ? '✅ Khớp 100%' : `❌ Lệch ${row.ERROR_COUNT} lỗi` }}
               </el-tag>
             </div>
+            <div v-else-if="row.STATUS === 'INCOMPLETE'">
+              <el-tag type="warning" class="cursor-pointer result-tag-badge"
+                :title="row.REASON" @click="openDetailModal(row)">
+                {{ Number(row.ERROR_COUNT) > 0 ? `⚠ ${row.ERROR_COUNT} lỗi đã phát hiện` : '⚠ Chưa đủ dữ liệu' }}
+              </el-tag>
+            </div>
             <div v-else-if="row.STATUS === 'RUNNING'" style="color: #E6A23C; font-size: 11px;">
               <i class="el-icon-loading"></i> Đang đối soát...
             </div>
@@ -238,7 +245,7 @@
         <!-- CỘT: CHI TIẾT BÁO CÁO & DUYỆT (STICKY RIGHT GIÚP THAO TÁC DUYỆT / TẢI BÁO CÁO TỨC THÌ) -->
         <el-table-column label="CHI TIẾT BÁO CÁO" width="180" align="center" fixed="right">
           <template #default="{ row }">
-            <div v-if="row.STATUS === 'COMPLETED'">
+            <div v-if="['COMPLETED', 'INCOMPLETE'].includes(row.STATUS)">
               <!-- Nút tải file báo cáo -->
               <div v-if="row.RESULT_LINK" style="margin-bottom: 3px;">
                 <el-button type="text" size="small" class="download-btn" @click="handleDownloadFile(row)">
@@ -292,6 +299,7 @@
           </div>
           <div class="dh-badges">
             <el-tag v-if="currentTask?.STATUS === 'COMPLETED'" type="success" effect="dark">COMPLETED</el-tag>
+            <el-tag v-else-if="currentTask?.STATUS === 'INCOMPLETE'" type="warning">Chưa đủ dữ liệu</el-tag>
             <el-tag v-else-if="currentTask?.STATUS === 'RUNNING'" type="warning" effect="dark">RUNNING</el-tag>
             <el-tag v-else-if="currentTask?.STATUS === 'CANCEL'" type="danger" effect="dark">CANCEL</el-tag>
             <el-tag v-else type="info" effect="dark">{{ currentTask?.STATUS }}</el-tag>
@@ -332,6 +340,13 @@
           </div>
         </div>
 
+        <el-alert v-if="detailWarnings.length" title="Chưa đủ dữ liệu để kết luận đối soát"
+          type="warning" :closable="false" show-icon class="mb-2">
+          <ul>
+            <li v-for="(warning, index) in detailWarnings" :key="index">{{ warning }}</li>
+          </ul>
+        </el-alert>
+
         <!-- PHÂN LOẠI LỖI (ERROR BREAKDOWN BADGES) -->
         <div v-if="errorTypeEntries.length > 0" class="error-breakdown-row">
           <span class="breakdown-label">Phân loại sai lệch:</span>
@@ -351,10 +366,13 @@
                 currentDetail.errors?.length || 0 }})</span>
             </template>
             <div v-if="!currentDetail.errors || currentDetail.errors.length === 0" class="clean-state-box">
-              <i class="bi bi-check-circle-fill text-success" style="font-size: 42px;"></i>
-              <h4>Tuyệt vời! Không phát hiện lỗi sai lệch nào</h4>
-              <p class="text-muted">Tất cả số lượng vật tư giữa Dự toán nhà thầu và Bản vẽ thiết kế bóc
-                tách khớp 100%.</p>
+              <h4 v-if="detailWarnings.length">Chưa phát hiện sai lệch trong phần đã đọc</h4>
+              <template v-else>
+                <i class="bi bi-check-circle-fill text-success" style="font-size: 42px;"></i>
+                <h4>Tuyệt vời! Không phát hiện lỗi sai lệch nào</h4>
+                <p class="text-muted">Tất cả số lượng vật tư giữa Dự toán nhà thầu và Bản vẽ thiết kế bóc
+                  tách khớp 100%.</p>
+              </template>
             </div>
             <el-table v-else :data="currentDetail.errors" border size="small" height="340" style="width: 100%">
               <el-table-column prop="id" label="#" width="50" align="center" />
@@ -376,10 +394,10 @@
               <el-table-column prop="ai_qty" label="SL Bản vẽ (AI)" width="125" align="center" />
               <el-table-column prop="diff" label="Chênh lệch" width="165" align="center">
                 <template #default="{ row }">
-                  <el-tag v-if="String(row.diff).includes('Thiếu')" type="danger" size="mini" effect="dark" style="font-weight: 700; border-radius: 4px;">
+                  <el-tag v-if="String(row.diff).toLowerCase().includes('thiếu')" type="danger" size="mini" effect="dark" style="font-weight: 700; border-radius: 4px;">
                     <i class="bi bi-arrow-down-right me-1"></i>{{ row.diff }}
                   </el-tag>
-                  <el-tag v-else-if="String(row.diff).includes('Thừa')" type="warning" size="mini" effect="dark" style="font-weight: 700; border-radius: 4px;">
+                  <el-tag v-else-if="String(row.diff).toLowerCase().includes('thừa')" type="warning" size="mini" effect="dark" style="font-weight: 700; border-radius: 4px;">
                     <i class="bi bi-arrow-up-right me-1"></i>{{ row.diff }}
                   </el-tag>
                   <el-tag v-else-if="String(row.diff).includes('Lệch PT') || String(row.diff).includes('Phụ trội')" type="warning" size="mini" effect="plain" style="font-weight: 700; border-radius: 4px;">
@@ -422,6 +440,7 @@
                     <el-tag v-if="g.error_count > 0" type="danger" size="mini" class="ms-2">
                       {{ g.error_count }} lỗi
                     </el-tag>
+                    <el-tag v-else-if="detailWarnings.length" type="info" size="mini" class="ms-2">Chưa kết luận</el-tag>
                     <el-tag v-else type="success" size="mini" class="ms-2">Khớp 100%</el-tag>
                   </div>
                 </template>
@@ -678,6 +697,7 @@ const statusOptions = [
   { label: 'Chờ duyệt / Mới', value: 'WAITING' },
   { label: 'Đang xử lý', value: 'RUNNING' },
   { label: 'Hoàn tất', value: 'COMPLETED' },
+  { label: 'Chưa đủ dữ liệu', value: 'INCOMPLETE' },
   { label: 'Thất bại', value: 'CANCEL' }
 ]
 const activeKpiFilter = ref('ALL')
@@ -823,7 +843,6 @@ const isRerunning = ref(false)
 // Biến Smart Polling (Thăm dò thông minh tự động bật/tắt)
 let smartPollTimer = null
 let smartPollCount = 0
-const MAX_POLL_COUNT = 200 // Tối đa 10 phút (200 * 3s)
 
 const stopSmartPolling = () => {
   if (smartPollTimer) {
@@ -847,11 +866,6 @@ const startSmartPollingIfNeeded = () => {
 
   smartPollTimer = setInterval(async () => {
     smartPollCount++
-    if (smartPollCount > MAX_POLL_COUNT) {
-      console.warn("⚠️ [Smart Polling] Quá thời gian chờ (10 phút), tự động dừng.")
-      stopSmartPolling()
-      return
-    }
 
     // Nếu người dùng đang thêm dòng mới (isNew), tạm ngưng không đè dữ liệu
     if (hasDrafts.value) return
@@ -1097,6 +1111,7 @@ const openDetailModal = async (row) => {
       match_rate: data.match_rate || '',
       sheet: data.sheet || '1. Đối Soát Bản Vẽ',
       errors: Array.isArray(data.errors) ? data.errors : [],
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
       groups: Array.isArray(data.groups)
         ? [...data.groups].sort((a, b) => Number(b.error_count > 0) - Number(a.error_count > 0))
         : [],
@@ -1158,10 +1173,17 @@ const errorTypeEntries = computed(() => {
   return []
 })
 
+const detailWarnings = computed(() => {
+  if (currentDetail.value?.warnings?.length) return currentDetail.value.warnings
+  return currentTask.value?.STATUS === 'INCOMPLETE'
+    ? [currentTask.value.REASON || 'Chưa đọc đủ dữ liệu bản vẽ.']
+    : []
+})
+
 // Tỷ lệ chuẩn xác (% Khớp) của toàn bộ hồ sơ nghiệm thu
 const matchRate = computed(() => {
   const total = Number(currentDetail.value?.total_items || 0)
-  const errs = Number(currentDetail.value?.error_count || 0)
+  if (detailWarnings.value.length) return { text: '—', countText: 'chưa kết luận', isOk: false, isWarn: true }
   if (total <= 0) {
     return {
       percent: 100,
@@ -1172,7 +1194,7 @@ const matchRate = computed(() => {
       isErr: false
     }
   }
-  const matched = Math.max(0, total - errs)
+  const matched = Math.min(total, Math.max(0, Number(currentDetail.value?.matched_items || 0)))
   const pct = Math.max(0, Math.min(100, Math.round((matched / total) * 1000) / 10))
   const isOk = pct >= 100
   const isWarn = pct >= 80 && pct < 100

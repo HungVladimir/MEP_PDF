@@ -313,12 +313,16 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
                 print(
                     f"⚠️ [MinIO Sync Warning] Lỗi đồng bộ MinIO: {minio_sync_err}")
 
+        warnings = detail_data.get("warnings", []) if detail_data else ["Không đọc được chi tiết báo cáo."]
+        status = "INCOMPLETE" if warnings else "COMPLETED"
+        reason = (f"Chưa đủ dữ liệu đối soát ({len(warnings)} cảnh báo, {error_count} sai lệch)"
+                  if warnings else f"Hoàn thành đối soát 2 vòng (Phát hiện {error_count} sai lệch)")
         update_task_status(
             keyid=keyid,
-            status="COMPLETED",
+            status=status,
             error_count=error_count,
             result_link=download_link,
-            reason=f"Hoàn thành đối soát 2 vòng (Phát hiện {error_count} sai lệch)",
+            reason=reason,
             progress=100
         )
         print(f"🎉 [TASK {keyid}] THÀNH CÔNG -> Lưu tại {final_excel_path}")
