@@ -521,28 +521,6 @@ async def save_rows(req: SaveRowsRequest):
             detail="Bạn không có quyền chỉnh sửa hoặc lưu dữ liệu MEP. Vui lòng liên hệ Quản trị viên."
         )
 
-    for row in req.rows:
-        if "ATTACHMENT_URL" not in row:
-            continue
-        value = row["ATTACHMENT_URL"]
-        if value is not None and not isinstance(value, str):
-            raise HTTPException(status_code=400, detail="Link tài liệu phải là một URL.")
-        url = (value or "").strip()
-        if url:
-            try:
-                parsed = urlsplit(url)
-                _ = parsed.port
-                valid_url = (
-                    parsed.scheme in ("http", "https") and parsed.hostname
-                    and parsed.username is None and parsed.password is None
-                    and "\\" not in url and not any(char.isspace() or ord(char) < 32 for char in url)
-                )
-            except ValueError:
-                valid_url = False
-            if not valid_url or len(url.encode("utf-8")) > 2000:
-                raise HTTPException(status_code=400, detail="Link tài liệu phải là HTTP/HTTPS hợp lệ, tối đa 2.000 byte.")
-        row["ATTACHMENT_URL"] = url or None
-
     # Kiểm tra nếu là dòng mới thêm (isNew) mà KEYID đã tồn tại trong DB -> Báo lỗi trùng
     for r in req.rows:
         if r.get("isNew"):

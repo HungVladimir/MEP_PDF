@@ -21,7 +21,6 @@ CREATE TABLE LOCAL_AI.MEP_PAYMENT_ANALYSIS (
     PROGRESS        NUMBER DEFAULT 0,                -- Tiến độ xử lý AI (0 -> 100%)
     ERROR_COUNT     NUMBER DEFAULT 0,                -- Tổng số lỗi sai lệch (0: Khớp 100%, >0: Có lỗi)
     RESULT_LINK     VARCHAR2(500),                   -- Đường link tải file Excel báo cáo 2 sheet
-    ATTACHMENT_URL  VARCHAR2(2000 BYTE),             -- Link tài liệu do người dùng nhập
     REASON          VARCHAR2(1000),                  -- Ghi chú chi tiết kết quả hoặc nguyên nhân lỗi
     REVIEW_DECISION VARCHAR2(30),                    -- Quyết định duyệt: APPROVED, REJECTED, NULL
     REVIEW_NOTE     VARCHAR2(500),                   -- Ghi chú của người duyệt

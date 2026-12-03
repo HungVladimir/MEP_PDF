@@ -162,9 +162,9 @@ def insert_task(cur, r: dict):
     """Thêm 1 dòng mới vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Chỉ INSERT)."""
     sql = """
         INSERT INTO LOCAL_AI.MEP_PAYMENT_ANALYSIS
-        (KEYID, TASK_NAME, PAYMENT_MONTH, PIC, PART_NAME, GROUP_NAME, ATTACHMENT_URL, STATUS, PROGRESS, ERROR_COUNT, UPLOAD_TIME)
+        (KEYID, TASK_NAME, PAYMENT_MONTH, PIC, PART_NAME, GROUP_NAME, STATUS, PROGRESS, ERROR_COUNT, UPLOAD_TIME)
         VALUES
-        (:KEYID, :TASK_NAME, :PAYMENT_MONTH, :PIC, :PART_NAME, :GROUP_NAME, :ATTACHMENT_URL, :STATUS, :PROGRESS, 0, SYSDATE)
+        (:KEYID, :TASK_NAME, :PAYMENT_MONTH, :PIC, :PART_NAME, :GROUP_NAME, :STATUS, :PROGRESS, 0, SYSDATE)
     """
     params = {
         "KEYID": str(r.get("KEYID", "")).strip(),
@@ -173,7 +173,6 @@ def insert_task(cur, r: dict):
         "PIC": str(r.get("PIC", "")).strip(),
         "PART_NAME": str(r.get("PART_NAME", "")).strip(),
         "GROUP_NAME": str(r.get("GROUP_NAME", "")).strip(),
-        "ATTACHMENT_URL": r.get("ATTACHMENT_URL"),
         "STATUS": str(r.get("STATUS", "WAITING")).strip(),
         "PROGRESS": int(r.get("PROGRESS", 0) or 0)
     }
@@ -191,8 +190,7 @@ def update_task(cur, r: dict):
             PAYMENT_MONTH = :PAYMENT_MONTH,
             PIC           = :PIC,
             PART_NAME     = :PART_NAME,
-            GROUP_NAME    = :GROUP_NAME,
-            ATTACHMENT_URL = CASE WHEN :HAS_ATTACHMENT_URL = 1 THEN :ATTACHMENT_URL ELSE ATTACHMENT_URL END
+            GROUP_NAME    = :GROUP_NAME
         WHERE KEYID = :OLD_KEYID
     """
     params = {
@@ -202,9 +200,7 @@ def update_task(cur, r: dict):
         "PAYMENT_MONTH": str(r.get("PAYMENT_MONTH", "")).strip(),
         "PIC": str(r.get("PIC", "")).strip(),
         "PART_NAME": str(r.get("PART_NAME", "")).strip(),
-        "GROUP_NAME": str(r.get("GROUP_NAME", "")).strip(),
-        "HAS_ATTACHMENT_URL": int("ATTACHMENT_URL" in r),
-        "ATTACHMENT_URL": r.get("ATTACHMENT_URL")
+        "GROUP_NAME": str(r.get("GROUP_NAME", "")).strip()
     }
     cur.execute(sql, params=params)
 
