@@ -610,8 +610,7 @@ def get_smart_cut_points_case2(img, max_chunk_height):
 # ==========================================
 # HÀM XỬ LÝ CHÍNH (HỖ TRỢ GỌI TỪ CLI HOẶC WEB SERVER)
 # ==========================================
-def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gatepass_dir=None,
-                       out_img_dir=None, page_progress=None, drawing_issues=None, seen_drawings=None):
+def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gatepass_dir=None, out_img_dir=None, page_progress=None):
     """
     Xử lý 1 file PDF bất kỳ (Bản vẽ hoặc Gate Pass).
     """
@@ -619,8 +618,6 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
     print(f"\n{'='*50}\n⚙ BẮT ĐẦU XỬ LÝ FILE: {file_name}\n{'='*50}")
     start_time = time.time()
     doc = fitz.open(pdf_path)
-    if seen_drawings is None:
-        seen_drawings = set()
     base_name = ut.clean_vietnamese_filename(os.path.splitext(file_name)[0])
 
     dir_csv_drawings = out_drawing_dir or config.DIR_CSV_EXTRACTED
@@ -633,7 +630,6 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
 
     for page_num in range(len(doc)):
         page = doc[page_num]
-        page_label = f"{file_name}, trang {page_num + 1}"
         if page_progress:
             page_progress(page_num + 1, len(doc))
         print(f"\n📄 Đang quét Trang {page_num + 1}/{len(doc)}...")
@@ -648,17 +644,9 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
             pass
 
         # 1. Trạm điều phối trả về DANH SÁCH ẢNH BẢNG
-        try:
-            table_imgs, case_type = get_table_image_from_page(doc, page, force_mode=force_mode)
-        except Exception as error:
-            if drawing_issues is None:
-                raise
-            print(f"⚠️ {page_label}: {error}")
-            drawing_issues.append((None, f"{page_label}: Lỗi khi đọc vùng bảng vật tư."))
-            continue
+        table_imgs, case_type = get_table_image_from_page(
+            doc, page, force_mode=force_mode)
         if not table_imgs:
-            if drawing_issues is not None:
-                drawing_issues.append((None, f"{page_label}: Không nhận diện được bảng vật tư."))
             print("-> ⏭️ Trang này không chứa Bảng hợp lệ. Bỏ qua.")
             continue
 
@@ -708,7 +696,6 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
 
         # 3. Bắn Đa luồng lên AI Server
         dfs_to_combine = []
-        unread_tables = []
         if tasks:
             print(
                 f"-> 🚀 Bắn Đa luồng ({len(tasks)} nhiệm vụ) lên AI Server...")
@@ -723,24 +710,11 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                             drawing_no = res["data"]
                             print(
                                 f"-> ✅ AI đã đọc được Số Bản Vẽ (Tầng 2): '{drawing_no}'")
-                        elif task_info["type"] == "table":
-                            if res["data"].empty:
-                                unread_tables.append(task_info["label"])
-                            else:
-                                dfs_to_combine.append((task_info["label"], res["data"]))
+                        elif res["type"] == "table" and not res["data"].empty:
+                            dfs_to_combine.append(
+                                (task_info["label"], res["data"]))
                     except Exception as e:
-                        if task_info["type"] == "table":
-                            unread_tables.append(task_info["label"])
                         print(f"❌ {task_info['label']} bị lỗi: {e}")
-
-        if case_type != "gate_pass":
-            drawing_no = ut.drawing_number_key(drawing_no) if drawing_no else None
-            if drawing_issues is not None:
-                if not drawing_no:
-                    drawing_issues.append((None, f"{page_label}: Không đọc được số bản vẽ."))
-                if unread_tables or not dfs_to_combine:
-                    tables = ", ".join(sorted(unread_tables)) or "không có dòng vật tư"
-                    drawing_issues.append((drawing_no, f"{page_label}: Bóc tách chưa đủ ({tables})."))
 
         # 4. Lưu kết quả ra CSV
         if dfs_to_combine:
@@ -761,17 +735,14 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
             else:
                 if not drawing_no:
                     drawing_no = f"{base_name}_p{page_num+1}"
+                else:
+                    drawing_no = re.sub(
+                        r'[\\/*?:"<>|]', "", str(drawing_no)).strip()
 
                 final_df = final_df.drop_duplicates(
                     subset=["SDAC_CODE", "QTY", "PHU_TROI", "REMARK"], keep='first')
                 out_name = f"{drawing_no}.csv"
                 out_path = os.path.join(dir_csv_drawings, out_name)
-                if drawing_no in seen_drawings:
-                    print(f"⚠️ {page_label}: Trùng số bản vẽ {drawing_no}.")
-                    if drawing_issues is not None:
-                        drawing_issues.append((drawing_no, f"{page_label}: Trùng số bản vẽ {drawing_no}."))
-                    continue
-                seen_drawings.add(drawing_no)
                 final_df.to_csv(out_path, index=False, encoding='utf-8-sig')
                 print(
                     f"🎉 [Bản Vẽ] Bóc tách thành công {len(table_imgs)} Bảng -> Lưu chung vào 1 CSV: '{out_name}'")
@@ -780,7 +751,6 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
 
     print(
         f"⏱️ HOÀN TẤT FILE {file_name} (Thời gian: {time.time() - start_time:.2f}s)")
-    doc.close()
 
 
 def run_extraction_pipeline():
@@ -806,9 +776,8 @@ def run_extraction_pipeline():
 
     print(
         f"🚀 Tìm thấy {len(tasks_queue)} file PDF. Bắt đầu quy trình bóc tách...\n")
-    seen_drawings = set()
     for pdf_path, mode in tasks_queue:
-        process_single_pdf(pdf_path, force_mode=mode, seen_drawings=seen_drawings)
+        process_single_pdf(pdf_path, force_mode=mode)
 
     print(
         f"\n🏁 XONG TOÀN BỘ BƯỚC BÓC TÁCH PDF! Tổng thời gian: {(time.time() - total_start):.2f} giây")

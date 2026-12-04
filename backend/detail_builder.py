@@ -9,15 +9,16 @@ import re
 import glob
 from pathlib import Path
 import pandas as pd
-from utils import drawing_number_key
-
-
-DETAIL_ERRORS_SHEET = "_ChiTietLoi"
-COVERAGE_SHEET = "3. Phạm vi kiểm tra"
 
 
 def safe_id(keyid: str) -> str:
     return str(keyid).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
+
+
+ADDITIONAL_PAYMENT_NOTE = re.compile(
+    r"^(Thừa item thanh toán|Thiếu item nhân công|Lệch khối lượng vật tư–nhân công)"
+    r" BV ([^:]+): .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
+)
 
 
 def parse_dwg_segments(text: str) -> list:
@@ -131,7 +132,7 @@ def classify_reconcile_error(raw_text: str, ai_val: float = None, ven_val: float
 
     # 3. Trường hợp khối lượng lệch nhau (delta != 0)
     if delta is not None and delta != 0:
-        qty_str = f"Kê thừa {abs(delta):g}" if delta < 0 else f"Kê thiếu {delta:g}"
+        qty_str = f"Thiếu {abs(delta):g}" if delta < 0 else f"Thừa {delta:g}"
         if is_pt_diff:
             return "Lệch KL & Phụ trội", f"{qty_str} (Lệch PT)"
         elif is_rm_diff:
@@ -168,16 +169,13 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
     drawing_groups = []
     drawing_names = []
     total_items = 0
-    warnings = []
-    target_s1 = None
 
     try:
         xl = pd.ExcelFile(excel_path)
         sheet_names = xl.sheet_names
-        if COVERAGE_SHEET in sheet_names:
-            warnings = xl.parse(COVERAGE_SHEET)["Cảnh báo"].dropna().astype(str).tolist()
 
         # 1. PHÂN TÍCH SHEET 1: ĐỐI SOÁT BẢN VẼ
+        target_s1 = None
         for s in sheet_names:
             if "bản vẽ" in s.lower() or "đối soát" in s.lower() or s == sheet_names[0]:
                 target_s1 = s
@@ -217,39 +215,10 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
             spec_col = next((c for c in df_s1.columns if 'specification' in str(c).lower() or 'quy cách' in str(c).lower()), None)
             unit_col = next((c for c in df_s1.columns if str(c).strip().lower() in ('unit', 'đơn vị', 'dvt') or 'đơn vị' in str(c).lower()), None)
             total_qty_col = next((c for c in df_s1.columns if 'khối lượng tổng' in str(c).lower() or 'khoi luong tong' in str(c).lower() or 'tổng' in str(c).lower()), None)
-            structured = DETAIL_ERRORS_SHEET in sheet_names
-            drawing_errors = {}
-            if structured:
-                drawing_names = list(df_s1.columns[df_s1.columns.get_loc(note_col) + 1:])
-                report_errors = xl.parse(
-                    DETAIL_ERRORS_SHEET, dtype={"drawing": str}, keep_default_na=False
-                )
-                for issue in report_errors.to_dict("records"):
-                    excel_row = int(issue["row"])
-                    row = df_s1.iloc[excel_row - 2]
-                    code = str(row.get(code_col, ""))
-                    drawing = issue["drawing"]
-                    err_type = issue["type"]
-                    error_type_counts[err_type] = error_type_counts.get(err_type, 0) + 1
-                    record = {
-                        "id": len(error_items) + 1,
-                        "type": err_type,
-                        "dwg": drawing or "Chung",
-                        "code": code,
-                        "name": str(row[name_col]) if name_col and pd.notna(row[name_col]) else code,
-                        "unit": str(row[unit_col]) if unit_col and pd.notna(row[unit_col]) else "",
-                        "vendor_qty": issue["vendor_qty"] if issue["vendor_qty"] != "" else "—",
-                        "ai_qty": issue["ai_qty"] if issue["ai_qty"] != "" else "—",
-                        "diff": issue["diff"],
-                        "cell": f"Row {excel_row}",
-                        "msg": issue["msg"],
-                    }
-                    error_items.append(record)
-                    if drawing:
-                        drawing_errors.setdefault((excel_row, drawing), []).append(record)
+            additional_by_drawing = {}
 
             # Dò tìm các dòng có lỗi trong Sheet 1
-            for idx, row in (() if structured else df_s1.iterrows()):
+            for idx, row in df_s1.iterrows():
                 note_val = str(row.get(note_col, "")).strip() if note_col else ""
                 code_val = str(row.get(code_col, f"ITEM-{idx+1}")).strip()
                 name_val = str(row.get(name_col, code_val)).strip() if name_col else code_val
@@ -258,6 +227,29 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                 unit_val = str(row.get(unit_col, "")).strip() if unit_col else ""
                 if unit_val.lower() == 'nan':
                     unit_val = ""
+
+                additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(note_val)
+                if additional:
+                    kind, drawing, vendor_qty = additional.groups()
+                    ai_qty = "0" if kind == "Thừa item thanh toán" else "—"
+                    if kind == "Lệch khối lượng vật tư–nhân công":
+                        amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", note_val)
+                        diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}" if amounts else kind
+                    else:
+                        diff = "Thừa mã" if kind == "Thừa item thanh toán" else "Thiếu mã"
+                    error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
+                    error_items.append({
+                        "id": len(error_items) + 1, "type": kind, "dwg": drawing,
+                        "code": code_val, "name": name_val, "unit": unit_val,
+                        "vendor_qty": vendor_qty, "ai_qty": ai_qty, "diff": diff,
+                        "cell": f"Row {idx + 2}", "msg": note_val,
+                    })
+                    if drawing != "Chung":
+                        additional_by_drawing.setdefault(drawing, []).append({
+                            "code": code_val, "name": name_val, "unit": unit_val,
+                            "vendor_qty": vendor_qty, "qty": ai_qty, "ok": False, "why": note_val,
+                        })
+                    continue
 
                 # Nhận diện lỗi từ cột Note
                 is_err = bool(re.search(r'(lệch|mồ côi|chỉ có ở bản vẽ|thiếu|thừa|không tìm thấy|sai)', note_val, re.IGNORECASE))
@@ -360,19 +352,10 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                         })
 
             # Xây dựng cấu trúc nhóm theo Bản vẽ (Drawing Groups) - Chỉ duyệt các bản vẽ CAD thực tế
-            for d in drawing_names:
+            for d in dict.fromkeys([*drawing_names, *additional_by_drawing]):
                 dwg_rows = []
                 for idx, row in df_s1.iterrows():
                     val = row.get(d)
-                    issues = drawing_errors.get((idx + 2, str(d)), [])
-                    if structured and issues:
-                        for issue in issues:
-                            dwg_rows.append({
-                                "code": issue["code"], "name": issue["name"], "unit": issue["unit"],
-                                "vendor_qty": issue["vendor_qty"], "qty": issue["ai_qty"],
-                                "ok": False, "why": issue["msg"],
-                            })
-                        continue
                     if pd.notna(val) and str(val).strip() not in ("", "0", "nan"):
                         try:
                             num_qty = float(str(val).replace(',', '').strip())
@@ -391,24 +374,28 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
 
                         # Kiểm tra xem vật tư này trong bản vẽ d này có bị lỗi không
                         note_text = str(row.get(note_col, "")).strip() if note_col else ""
-                        err_segs = [] if structured else parse_dwg_segments(note_text)
+                        err_segs = parse_dwg_segments(note_text)
 
                         # Tìm segment khớp với bản vẽ d hiện tại
                         matched_seg = None
                         for s in err_segs:
-                            if s.get('dwg') and drawing_number_key(s['dwg']) == drawing_number_key(d):
+                            if s.get('dwg') and str(s['dwg']).lower() == str(d).lower():
+                                matched_seg = s
+                                break
+                            elif str(d).lower() in s['raw'].lower():
                                 matched_seg = s
                                 break
 
-                        missing_in_vendor = not structured and note_text.casefold() == "chỉ có ở bản vẽ"
-                        is_this_dwg_err = matched_seg is not None or missing_in_vendor
+                        is_this_dwg_err = (matched_seg is not None) or (
+                            (str(d).lower() in note_text.lower()) and bool(re.search(r'(lệch|mồ côi|chỉ có ở bản vẽ|thiếu|thừa|không tìm thấy|sai)', note_text, re.IGNORECASE))
+                        )
 
                         if is_this_dwg_err:
                             # Nếu bản vẽ này bị lỗi: lấy đúng số lượng Vendor kê khai từ segment lỗi
                             if matched_seg and matched_seg.get('ven') is not None:
                                 v_qty_str = f"{matched_seg['ven']:g}"
                             else:
-                                v_qty_str = "0" if missing_in_vendor else "—"
+                                v_qty_str = "—"
                             why_text = matched_seg['raw'] if matched_seg else note_text
                         else:
                             # NẾU KHÔNG CÓ LỖI Ở BẢN VẼ NÀY: VENDOR VÀ AI KHỚP NHAU 100%!
@@ -426,6 +413,7 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             "why": why_text
                         })
 
+                dwg_rows.extend(additional_by_drawing.get(str(d), []))
                 if dwg_rows:
                     err_in_group = [r for r in dwg_rows if not r["ok"]]
                     drawing_groups.append({
@@ -497,7 +485,6 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
 
     except Exception as e:
         print(f"⚠️ [DetailBuilder Warning] Lỗi đọc excel report: {e}")
-        warnings.append("Không đọc đủ chi tiết lỗi từ báo cáo Excel.")
 
     # 3. THU THẬP DANH SÁCH ẢNH BẢN VẼ / EVIDENCE NẾU CÓ
     images = []
@@ -553,7 +540,7 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
             f"Xuất file báo cáo hoàn tất: {excel_path.name}"
         ]
 
-    matched_items = max(0, total_items - len({item["cell"] for item in error_items}))
+    matched_items = max(0, total_items - len(error_items))
     match_rate_pct = round((matched_items / total_items) * 100, 1) if total_items > 0 else 100.0
 
     detail = {
@@ -568,7 +555,6 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
         "sheet": target_s1 or "1. Đối Soát Bản Vẽ",
         "errors": error_items,
         "groups": drawing_groups,
-        "warnings": warnings,
         "images": images,
         "logs": logs
     }
@@ -699,4 +685,3 @@ def build_or_load_task_detail(keyid: str, final_report_dir: Path, storage_dir: P
             f"Ghi chú: {reason}"
         ]
     }
-
