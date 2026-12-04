@@ -1,8 +1,4 @@
 from database.query_utils import QuerySettings
-
-# 1. QUERY ĐẾM TỔNG SỐ DÒNG (PHỤC VỤ PHÂN TRANG TOTAL PAGE)
-# Hỗ trợ lọc chi tiết: ALL, WAITING, RUNNING, COMPLETED, CANCEL, OK (Khớp 100%), ERR (Có sai lệch)
-# Tìm kiếm đa năng (Omni Search): KEYID, TASK_NAME, PIC, PART_NAME, GROUP_NAME
 searchTotalRow = QuerySettings(
     query="""
         SELECT COUNT(*) AS TOTAL
@@ -20,12 +16,12 @@ searchTotalRow = QuerySettings(
             OR UPPER(KEYID) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(TASK_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(PIC))))
-               LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
+            LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
             OR UPPER(PART_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(GROUP_NAME) LIKE '%' || UPPER(:KEYID) || '%'
         )
     """,
-    dns="MBLDB",
+    dns="MBAYMS",
     note="Đếm tổng số dòng quản lý thanh toán MEP"
 )
 
@@ -67,7 +63,7 @@ getdata_page = QuerySettings(
             OR UPPER(KEYID) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(TASK_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(PIC))))
-               LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
+            LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
             OR UPPER(PART_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(GROUP_NAME) LIKE '%' || UPPER(:KEYID) || '%'
         )
@@ -75,7 +71,7 @@ getdata_page = QuerySettings(
     WHERE RN BETWEEN :start_row AND :end_row
     ORDER BY RN
     """,
-    dns="MBLDB",
+    dns="MBAYMS",
     note="Lấy danh sách phân trang bảng MEP"
 )
 
@@ -96,11 +92,11 @@ searchKpiSummary = QuerySettings(
             OR UPPER(KEYID) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(TASK_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(PIC))))
-               LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
+            LIKE '%' || UPPER(COMPOSE(DECOMPOSE(TO_NCHAR(:KEYID)))) || '%'
             OR UPPER(PART_NAME) LIKE '%' || UPPER(:KEYID) || '%'
             OR UPPER(GROUP_NAME) LIKE '%' || UPPER(:KEYID) || '%'
         )
     """,
-    dns="MBLDB",
+    dns="MBAYMS",
     note="Thống kê 5 chỉ số KPI toàn cục cố định MEP"
 )

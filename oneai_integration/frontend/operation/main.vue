@@ -1,8 +1,3 @@
-<!-- ====================================================================
-     ONEAI MODULE ENTRY POINT: ĐỐI SOÁT THANH TOÁN MEP
-     File: src/views/main.vue
-     Chức năng: Khung chứa chuẩn OneAI (<ai-body>), thanh Tab và nhúng Operation
-     ==================================================================== -->
 <template>
   <ai-body>
     <el-tabs v-model="activeTab">

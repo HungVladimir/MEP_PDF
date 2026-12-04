@@ -1,20 +1,3 @@
-"""
-====================================================================
-MEP ONEAI SYSTEM - MINIO OBJECT STORAGE ADAPTER
-File: backend/minio_storage.py
-Pattern: Chuẩn hóa 100% theo kiến trúc OneAI (visionGuard.py & ai_bill.py)
-Chức năng:
-  - Tự động tích hợp singleton `minio_object` của OneAI Server nếu chạy trong hệ thống OneAI.
-  - Tự động kết nối Minio Client bằng cấu hình từ .env nếu chạy độc lập / local.
-  - Quản lý upload / stream / download / delete cho:
-      + Báo cáo Excel kết quả ({vendor_stem}_Report.xlsx)
-      + Toàn bộ ảnh trích xuất / ảnh bằng chứng (evidence_images, drawings, roi)
-      + File cache chi tiết đối soát (detail.json)
-  - Cơ chế Graceful Fallback: Nếu MinIO chưa bật hoặc mất kết nối,
-    hệ thống tự động dùng đĩa cứng cục bộ (không làm crash pipeline hay web).
-====================================================================
-"""
-
 import os
 import io
 import time
@@ -26,7 +9,7 @@ from dotenv import load_dotenv, find_dotenv
 # Nạp biến môi trường
 load_dotenv(find_dotenv())
 
-# 1. Thử nạp module minio_object có sẵn của nền tảng OneAI (nếu có)
+# 1. Thử nạp module minio_object
 try:
     from minio_object import minio_object as _oneai_minio_object
 except ImportError:
@@ -39,7 +22,7 @@ except ImportError:
     Minio = None
     S3Error = Exception
 
-MINIO_PREFIX = os.getenv("MINIO_PREFIX", "mep_payment")
+MEP_PAYMENT_MINIO__PREFIX = os.getenv("MEP_PAYMENT_MINIO__PREFIX", "mep_payment")
 USE_MINIO_CONFIG = os.getenv("USE_MINIO", "true").lower() in ("true", "1", "yes")
 
 
@@ -48,12 +31,7 @@ class MinioStorageManager:
 
     def __init__(self):
         self.client = None
-        self.bucket_name = (
-            os.getenv("ONEAI_MINIO_BUCKETNAME")
-            or os.getenv("ONEAI_MINIO_BUCKET_NAME")
-            or os.getenv("MINIO_BUCKET_NAME")
-            or "oneai"
-        )
+        self.bucket_name = (os.getenv("MEP_PAYMENT_MINIO__BUCKETNAME"))
         self.enabled = False
         self._init_connection()
 
@@ -74,11 +52,11 @@ class MinioStorageManager:
             except Exception as e:
                 print(f"⚠️ [MinIO Warning] Không thể dùng OneAI Platform minio_object: {e}")
 
-        # 2. Khởi tạo trực tiếp từ biến môi trường trong .env (hỗ trợ cả ONEAI_MINIO_* và MINIO_*)
-        endpoint = os.getenv("ONEAI_MINIO_ENDPOINT") or os.getenv("MINIO_ENDPOINT")
-        access_key = os.getenv("ONEAI_MINIO_ACCESS") or os.getenv("MINIO_ACCESS_KEY")
-        secret_key = os.getenv("ONEAI_MINIO_SECRET") or os.getenv("MINIO_SECRET_KEY")
-        secure_val = os.getenv("ONEAI_MINIO_SECURE", os.getenv("MINIO_SECURE", "false"))
+        # 2. Khởi tạo trực tiếp từ biến môi trường trong .env
+        endpoint = os.getenv("MEP_PAYMENT_MINIO__ENDPOINT")
+        access_key = os.getenv("MEP_PAYMENT_MINIO__ACCESS")
+        secret_key = os.getenv("MEP_PAYMENT_MINIO__SECRET")
+        secure_val = os.getenv("MEP_PAYMENT_MINIO__SECURE")
         secure = secure_val.lower() in ("true", "1", "yes")
 
         if endpoint and access_key and secret_key and Minio:
@@ -110,13 +88,13 @@ class MinioStorageManager:
         """
         Tạo khóa object chuẩn Posix theo phân cấp tháng:
         mep_payment/[<month>/]<safe_keyid>/<subfolder>/<filename>
-        Ví dụ: mep_payment/2026-11/WOR2510150002/reports/Sample_Report.xlsx
+        Ví dụ: mep_payment/2026-11/WOR2510150002/reports/Sample_Report.zip
         """
         safe_key = str(keyid).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
         sub = subfolder.strip('/') if subfolder else ''
         fname = filename.strip('/')
 
-        parts = [MINIO_PREFIX]
+        parts = [MEP_PAYMENT_MINIO__PREFIX]
         if month:
             safe_month = str(month).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
             if safe_month:
@@ -128,7 +106,7 @@ class MinioStorageManager:
         return "/".join(parts)
 
     def upload_file(self, local_path: Union[str, Path], object_key: str, content_type: Optional[str] = None) -> bool:
-        """Upload file vật lý từ ổ cứng lên MinIO (Wrapper quanh client.put_object theo chuẩn visionGuard)."""
+        """Tải file từ ổ đĩa lên MinIO bằng client.put_object."""
         if not self.is_available():
             return False
         local_p = Path(local_path)
@@ -240,9 +218,7 @@ class MinioStorageManager:
 
     def remove_task_objects(self, keyid: str, month: Optional[str] = None) -> int:
         """
-        Xóa sạch 100% tất cả các objects trên MinIO liên quan đến task KEYID (Cascade Cleanup).
-        Xóa cả cấu trúc theo tháng (mep_payment/<month>/<keyid>/), cấu trúc phẳng cũ (mep_payment/<keyid>/),
-        và các bản copy mồ côi trong mep_payment/reports/.
+        Xóa các object nằm trong cấu trúc lưu trữ của đúng hồ sơ.
         """
         if not self.is_available() or not keyid:
             return 0
@@ -253,16 +229,16 @@ class MinioStorageManager:
         # 1. Xóa theo cấu trúc mới có month
         if month:
             safe_month = str(month).replace('/', '_').replace('\\', '_').strip()
-            prefix_month = f"{MINIO_PREFIX}/{safe_month}/{safe_key}/"
+            prefix_month = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_month}/{safe_key}/"
             total_deleted += self.remove_prefix(prefix_month)
 
         # 2. Xóa theo cấu trúc phẳng cũ
-        prefix_flat = f"{MINIO_PREFIX}/{safe_key}/"
+        prefix_flat = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_key}/"
         total_deleted += self.remove_prefix(prefix_flat)
 
         # 3. Quét kiểm tra toàn bộ prefix mep_payment/ để dọn sạch mọi object sót lại
         try:
-            all_objs = self.client.list_objects(self.bucket_name, prefix=f"{MINIO_PREFIX}/", recursive=True)
+            all_objs = self.client.list_objects(self.bucket_name, prefix=f"{MEP_PAYMENT_MINIO__PREFIX}/", recursive=True)
             for obj in all_objs:
                 obj_name = obj.object_name
                 # Xóa object nằm trong folder của task
@@ -273,7 +249,7 @@ class MinioStorageManager:
                     except Exception:
                         pass
                 # Xóa file mồ côi trong mep_payment/reports/ có chứa mã WO
-                elif obj_name.startswith(f"{MINIO_PREFIX}/reports/") and safe_key in obj_name:
+                elif obj_name.startswith(f"{MEP_PAYMENT_MINIO__PREFIX}/reports/") and safe_key in obj_name:
                     try:
                         self.client.remove_object(self.bucket_name, obj_name)
                         total_deleted += 1
@@ -300,8 +276,8 @@ class MinioStorageManager:
         if safe_old_m == safe_new_m:
             return 0
 
-        old_prefix = f"{MINIO_PREFIX}/{safe_old_m}/{safe_key}/"
-        new_prefix = f"{MINIO_PREFIX}/{safe_new_m}/{safe_key}/"
+        old_prefix = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_old_m}/{safe_key}/"
+        new_prefix = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_new_m}/{safe_key}/"
 
         count = 0
         try:
@@ -361,16 +337,15 @@ class MinioStorageManager:
         # 4. Fallback tự phục hồi (Self-Healing Fallback):
         # Quét 1 cấp danh sách thư mục tháng trong mep_payment/ (cực nhanh < 10ms, không đệ quy)
         try:
-            for obj in self.client.list_objects(self.bucket_name, prefix=f"{MINIO_PREFIX}/", recursive=False):
+            for obj in self.client.list_objects(self.bucket_name, prefix=f"{MEP_PAYMENT_MINIO__PREFIX}/", recursive=False):
                 if getattr(obj, 'is_dir', False) or str(obj.object_name).endswith('/'):
-                    cand_month = obj.object_name.replace(f"{MINIO_PREFIX}/", "").strip("/")
+                    cand_month = obj.object_name.replace(f"{MEP_PAYMENT_MINIO__PREFIX}/", "").strip("/")
                     if cand_month and cand_month not in (month, cur_month):
                         test_key = self.get_obj_key(keyid, subfolder, filename, month=cand_month)
                         if self.object_exists(test_key):
                             return test_key
         except Exception:
             pass
-
         return None
 
     def find_report_file(self, filename: str) -> Optional[str]:
@@ -378,18 +353,20 @@ class MinioStorageManager:
         if not self.is_available() or Path(filename).suffix.lower() != ".xlsx":
             return None
 
-        key = f"{MINIO_PREFIX}/reports/{filename}"
+        key = f"{MEP_PAYMENT_MINIO__PREFIX}/reports/{filename}"
         if self.object_exists(key):
             return key
 
+        # 2. Quét tìm trong toàn bộ MinIO
         try:
-            objects = self.client.list_objects(self.bucket_name, prefix=f"{MINIO_PREFIX}/", recursive=True)
+            objects = self.client.list_objects(self.bucket_name, prefix=f"{MEP_PAYMENT_MINIO__PREFIX}/", recursive=True)
             for obj in objects:
                 path = Path(obj.object_name)
                 if path.parent.name == "reports" and path.name == filename:
                     return obj.object_name
         except Exception:
             pass
+
         return None
 
     def object_exists(self, object_key: str) -> bool:
@@ -404,8 +381,7 @@ class MinioStorageManager:
 
     def get_presigned_url(self, object_key: str, expires_days: int = 1) -> Optional[str]:
         """
-        Tạo đường link presigned URL tạm thời cho phép người dùng mở/tải trực tiếp từ MinIO
-        (Đồng bộ theo pattern minio.py của OneAI).
+        Tạo URL có thời hạn để mở hoặc tải trực tiếp tệp từ MinIO.
         """
         if not self.is_available() or not object_key:
             return None
@@ -423,4 +399,3 @@ class MinioStorageManager:
 
 # Singleton instance dùng chung toàn bộ backend
 minio_storage = MinioStorageManager()
-

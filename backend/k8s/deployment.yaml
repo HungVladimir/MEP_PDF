@@ -1,0 +1,178 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: project-numeric
+---
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: mep-payment-secret
+  namespace: project-numeric
+spec:
+  refreshInterval: 15s
+  secretStoreRef:
+    name: vault-backend-prod
+    kind: ClusterSecretStore
+  target:
+    name: mep-payment-secret
+  dataFrom:
+    - extract:
+        key: mep-payment
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mep-payment
+  namespace: project-numeric
+  labels:
+    app: mep-payment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mep-payment
+  template:
+    metadata:
+      labels:
+        app: mep-payment
+    spec:
+      containers:
+      - name: mep-payment
+        image: harbor.sdv.com/project/mep-payment:__IMAGE_TAG__
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        resources:
+          requests:
+            cpu: 200m
+            memory: 1Gi
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 20
+          timeoutSeconds: 5
+          failureThreshold: 5
+        readinessProbe:
+          httpGet:
+            path: /mep_payment/health
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+        envFrom:
+        - secretRef:
+            name: mep-payment-secret
+        env:
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: PYTHONIOENCODING
+          value: "utf-8"
+        - name: LANG
+          value: "C.UTF-8"
+        - name: WORKER_HOST
+          value: "0.0.0.0"
+        - name: WORKER_PORT
+          value: "8000"
+        - name: SESSION_STORAGE_DIR
+          value: "/app/sessions"
+        - name: SESSION_MAX_DAYS
+          value: "30"
+        volumeMounts:
+        - name: sessions
+          mountPath: /app/sessions
+        - name: finalreports
+          mountPath: /app/final_reports
+      volumes:
+      - name: sessions
+        hostPath:
+          path: /gpu_cubic_myspace/aimgr/storage/projects/mep_payment/data/sessions
+          type: DirectoryOrCreate
+      - name: finalreports
+        hostPath:
+          path: /gpu_cubic_myspace/aimgr/storage/projects/mep_payment/data/final_reports
+          type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mep-payment-svc
+  namespace: project-numeric
+spec:
+  type: NodePort
+  selector:
+    app: mep-payment
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      nodePort: 30012
+---
+# CronJob:
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mep-payment-cleanup
+  namespace: project-numeric
+  labels:
+    app: mep-payment
+spec:
+  # chay moi 6 gio: 00:00, 06:00, 12:00, 18:00 (*/6 = cong cho 0 6 12 18)
+  schedule: "0 */6 * * *"
+  timeZone: "Asia/Bangkok"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  startingDeadlineSeconds: 600
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 86400
+      template:
+        metadata:
+          labels:
+            app: mep-payment
+            job-type: cleanup
+        spec:
+          restartPolicy: Never
+          containers:
+          - name: mep-payment-cleanup
+            image: harbor.sdv.com/project/mep-payment:__IMAGE_TAG__
+            imagePullPolicy: IfNotPresent
+            # Goi che do cleanup mot lan roi thoat (exit 0) trong main.py
+            command: ["python3", "/app/main.py", "--cleanup"]
+            resources:
+              requests:
+                cpu: 100m
+                memory: 256Mi
+              limits:
+                cpu: 500m
+                memory: 1Gi
+            envFrom:
+            - secretRef:
+                name: mep-payment-secret
+            env:
+            - name: PYTHONUNBUFFERED
+              value: "1"
+            - name: PYTHONIOENCODING
+              value: "utf-8"
+            - name: LANG
+              value: "C.UTF-8"
+            - name: SESSION_STORAGE_DIR
+              value: "/app/sessions"
+            - name: SESSION_MAX_DAYS
+              value: "30"
+            volumeMounts:
+            - name: sessions
+              mountPath: /app/sessions
+          volumes:
+          - name: sessions
+            hostPath:
+              path: /gpu_cubic_myspace/aimgr/storage/projects/mep_payment/data/sessions
+              type: DirectoryOrCreate

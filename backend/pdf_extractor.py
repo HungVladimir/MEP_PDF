@@ -424,7 +424,7 @@ def call_ai_vision(task_data):
         prompt = """
         Bạn là chuyên gia bóc tách khối lượng MEP. Các cột trong bảng có thể không cố định thứ tự và chứa nhiều cột phụ (From, To, Calculator...).
         Hãy phớt lờ mọi cột phụ, dùng khả năng suy luận để ĐỊNH VỊ CHÍNH XÁC 4 giá trị sau dựa vào tiêu đề cột:
-       
+
         1. "SDAC_CODE": Nằm dưới cột Item code / Code.
             - Mã LUÔN LUÔN CÓ ĐÚNG 12 KÝ TỰ (Ví dụ: M03-21668484). Chữ + 2 chữ số + Dấu gạch "-" + 8 chữ số.
             - BẮT BUỘC BẠN PHẢI ĐẾM LẠI : Nếu AI đọc ra 11 ký tự -> Bị dính nét, hãy nhìn kỹ lại để tách ra cho đủ 12.
@@ -667,8 +667,8 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
 
         if case_type != "gate_pass":
             roi_img = capture_roi_image(page)
-            cv2.imwrite(os.path.join(dir_img_extracted,
-                        f"{base_name}_page{page_num+1}_roi_debug.png"), roi_img)
+            # cv2.imwrite(os.path.join(dir_img_extracted,
+            #             f"{base_name}_page{page_num+1}_roi_debug.png"), roi_img)
             drawing_no = extract_drawing_no_tier1(page)
             if not drawing_no:
                 print(
@@ -698,13 +698,13 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                     if np.std(img_chunk) < 5:
                         continue
 
-                    cv2.imwrite(os.path.join(
-                        dir_img_extracted, f"{base_name}_page{page_num+1}_table{tbl_idx+1}_chunk_{i+1}.png"), img_chunk)
+                    # cv2.imwrite(os.path.join(
+                    #     dir_img_extracted, f"{base_name}_page{page_num+1}_table{tbl_idx+1}_chunk_{i+1}.png"), img_chunk)
                     tasks.append({"type": "table", "case_type": case_type,
-                                 "img": img_chunk, "label": f"Bảng {tbl_idx+1} - Khúc {i+1}"})
+                                "img": img_chunk, "label": f"Bảng {tbl_idx+1} - Khúc {i+1}"})
             else:
                 tasks.append({"type": "table", "case_type": case_type,
-                             "img": table_img, "label": f"Bảng {tbl_idx+1} - Toàn Bộ"})
+                            "img": table_img, "label": f"Bảng {tbl_idx+1} - Toàn Bộ"})
 
         # 3. Bắn Đa luồng lên AI Server
         dfs_to_combine = []

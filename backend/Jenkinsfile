@@ -1,0 +1,193 @@
+def appSourceRepo = 'https://github.itplatform.samsungdisplay.net/MES/SDVAI_MEP_PAYMENT.git'
+def appSourceBranch = 'master'
+def dockerhubAccount = 'harbor-credentials'
+def githubAccount = 'github-credentials'
+
+pipeline {
+    agent { label 'mb3aiap03' }
+
+    environment {
+        DOCKER_REGISTRY   = 'http://harbor.sdv.com'
+        BUILD_IMAGE       = 'harbor.sdv.com/project/mep-payment'
+        K8S_NAMESPACE     = 'project-numeric'
+        K8S_DEPLOYMENT    = 'mep-payment'
+        K8S_CRONJOB       = 'mep-payment-cleanup'
+    }
+
+    options {
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    stages {
+        stage('Checkout project') {
+            steps {
+                git branch: appSourceBranch,
+                    credentialsId: githubAccount,
+                    url: appSourceRepo
+            }
+        }
+
+        stage('Init') {
+            steps {
+                script {
+                    GIT_COMMIT_FULL = sh(returnStdout: true, script: 'git rev-parse HEAD').trim()
+                    env.APP_VERSION = GIT_COMMIT_FULL.take(7)
+                    echo "Commit full: ${GIT_COMMIT_FULL}"
+                    echo "App version (image tag): ${env.APP_VERSION}"
+                }
+            }
+        }
+
+        stage('Detect code changes') {
+            steps {
+                script {
+                    env.BUILD_ALL = "true"
+                    env.PUSH_ALL = "true"
+                    echo "Detecting changes from currentBuild.changeSets..."
+                    for (changeSet in currentBuild.changeSets) {
+                        for (entry in changeSet.items) {
+                            for (file in entry.affectedFiles) {
+                                echo "Changed file: ${file.path}"
+                                env.BUILD_ALL = "true"
+                            }
+                        }
+                    }
+                    echo "BUILD_ALL=${env.BUILD_ALL}"
+                }
+            }
+        }
+
+        stage('Build & Push Image') {
+            when {
+                expression { env.BUILD_ALL == "true" }
+            }
+            steps {
+                script {
+                    try {
+                        sh """
+                            mkdir -p packages
+                            cp /gpu_cubic_myspace/aimgr/packages/instantclient-basic-linux.x64-23.7.0.25.01.zip packages/
+                        """
+                        docker.withRegistry(DOCKER_REGISTRY, dockerhubAccount) {
+                            def app = docker.build(
+                                "${BUILD_IMAGE}:${APP_VERSION}",
+                                "--add-host scpnexus.itplatform.samsungdisplay.net:12.97.171.4 ."
+                            )
+                            app.push()
+                        }
+                        env.PUSH_ALL = "true"
+                    } catch (err) {
+                        error("Push backend image failed: ${err}")
+                    }
+                    echo "PUSH_ALL=${env.PUSH_ALL}"
+                }
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            when {
+                expression { return env.PUSH_ALL == 'true' }
+            }
+            steps {
+                script {
+                    withCredentials([file(credentialsId: 'k8s-config', variable: 'KUBECONFIG')]) {
+                        try {
+                            echo "📦 Deploying to Kubernetes..."
+
+                            sh """
+                                sed -i 's|__IMAGE_TAG__|${APP_VERSION}|g' k8s/deployment.yaml
+                                kubectl -n ${K8S_NAMESPACE} annotate deployment/${K8S_DEPLOYMENT} \
+                                    kubernetes.io/change-cause="jenkins build #${BUILD_NUMBER} tag ${APP_VERSION}" \
+                                    --overwrite --record=false || true
+
+                                kubectl apply -f k8s/deployment.yaml
+
+                                kubectl rollout status deployment/${K8S_DEPLOYMENT} \
+                                    -n ${K8S_NAMESPACE} \
+                                    --timeout=180s
+                            """
+
+                            env.DEPLOY_SUCCESS = "true"
+                            echo "✅ Deployment succeeded"
+
+                        } catch (err) {
+                            echo "⚠️ Deployment failed, collecting diagnostics..."
+                            sh """
+                                kubectl -n ${K8S_NAMESPACE} get pods \
+                                    -l app=${K8S_DEPLOYMENT} -o wide || true
+                                kubectl -n ${K8S_NAMESPACE} describe deployment/${K8S_DEPLOYMENT} || true
+                                kubectl -n ${K8S_NAMESPACE} get secret mep-payment-env \
+                                    -o jsonpath='{.data}' || echo 'SECRET mep-payment-env KHONG TON TAI'
+                                echo ''
+                                for p in \$(kubectl -n ${K8S_NAMESPACE} get pods \
+                                        -l app=${K8S_DEPLOYMENT} -o jsonpath='{.items[*].metadata.name}'); do
+                                    echo "----- describe pod \$p -----"
+                                    kubectl -n ${K8S_NAMESPACE} describe pod \$p | tail -n 40 || true
+                                    echo "----- logs pod \$p -----"
+                                    kubectl -n ${K8S_NAMESPACE} logs \$p --all-containers=true --tail=100 || true
+                                done
+                            """
+
+                            echo "⚠️ Starting rollback..."
+
+                            // Chi rollback Deployment (CronJob khong co rollout history)
+                            sh """
+                                if kubectl rollout history deployment/${K8S_DEPLOYMENT} -n ${K8S_NAMESPACE} | grep revision; then
+                                    kubectl rollout undo deployment/${K8S_DEPLOYMENT} -n ${K8S_NAMESPACE}
+
+                                    kubectl rollout status deployment/${K8S_DEPLOYMENT} \
+                                        -n ${K8S_NAMESPACE} \
+                                        --timeout=180s || echo 'Rollback not complete within 180s'
+                                else
+                                    echo "No rollout history found. Skip rollback."
+                                fi
+                            """
+
+                            currentBuild.result = 'FAILURE'
+                            error("❌ Deployment failed and rollback executed")
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Smoke test CronJob') {
+            when {
+                expression { return env.DEPLOY_SUCCESS == 'true' }
+            }
+            steps {
+                script {
+                    withCredentials([file(credentialsId: 'k8s-config', variable: 'KUBECONFIG')]) {
+                        // Trigger CronJob 1 lan de xac nhan cleanup container thoat voi exit 0
+                        sh """
+                            kubectl -n ${K8S_NAMESPACE} get cronjob ${K8S_CRONJOB} -o wide
+
+                            JOB_NAME="smoke-cleanup-${APP_VERSION}-${BUILD_NUMBER}"
+
+                            kubectl -n ${K8S_NAMESPACE} create job --from=cronjob/${K8S_CRONJOB} \${JOB_NAME}
+
+                            if ! kubectl -n ${K8S_NAMESPACE} wait --for=condition=complete job/\${JOB_NAME} --timeout=300s; then
+                                kubectl -n ${K8S_NAMESPACE} logs job/\${JOB_NAME} --all-containers=true || true
+                                kubectl -n ${K8S_NAMESPACE} delete job \${JOB_NAME} --ignore-not-found
+                                exit 1
+                            fi
+                            kubectl -n ${K8S_NAMESPACE} logs job/\${JOB_NAME} --all-containers=true
+                            kubectl -n ${K8S_NAMESPACE} delete job \${JOB_NAME} --ignore-not-found
+                        """
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "Pipeline FAILED - image tag: ${env.APP_VERSION} (commit: ${env.GIT_COMMIT})"
+        }
+        success {
+            echo "Pipeline OK - image: ${env.BUILD_IMAGE}:${env.APP_VERSION}"
+        }
+    }
+}

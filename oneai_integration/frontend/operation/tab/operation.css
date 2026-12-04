@@ -1,13 +1,13 @@
 /* ====================================================================
-   MEP ONEAI SYSTEM - DUAL-THEME STYLESHEET (DARK & LIGHT COMPATIBLE)
-   File: operation.css
-   Mô tả: Tương thích hoàn hảo cả Dark Mode (chuẩn công nghiệp hiện đại)
-         và Light Mode (theo Computer Mode / Theme của OneAI Portal).
-         Tự động đổi màu mượt mà, khung viền rõ ràng, độ tương phản chuẩn WCAG AA.
+  MEP ONEAI SYSTEM - DUAL-THEME STYLESHEET (DARK & LIGHT COMPATIBLE)
+  File: operation.css
+  Mô tả: Tương thích hoàn hảo cả Dark Mode (chuẩn công nghiệp hiện đại)
+  và Light Mode (theo Computer Mode / Theme của OneAI Portal).
+  Tự động đổi màu mượt mà, khung viền rõ ràng, độ tương phản chuẩn WCAG AA.
    ==================================================================== */
 
 /* ====================================================================
-   1. PALETTE BIẾN MÀU THEME (DYNAMIC CSS DESIGN TOKENS)
+  1. PALETTE BIẾN MÀU THEME (DYNAMIC CSS DESIGN TOKENS)
    ==================================================================== */
 
 /* MẶC ĐỊNH: DARK INDUSTRIAL THEME (ĐÃ XÁC NHẬN CHUẨN TẠI ẢNH DARK2) */
@@ -287,6 +287,7 @@
   color: var(--mep-text-primary);
   transition: var(--mep-transition);
 }
+
 .btn-reload:hover {
   background-color: var(--mep-bg-card-hover);
   border-color: var(--mep-border-hover);
@@ -301,6 +302,7 @@
   font-weight: 600;
   transition: var(--mep-transition);
 }
+
 .btn-insert:hover {
   background-color: var(--mep-status-ok);
   border-color: var(--mep-status-ok);
@@ -316,6 +318,7 @@
   box-shadow: 0 2px 10px rgba(64, 158, 255, 0.35);
   transition: var(--mep-transition);
 }
+
 .btn-save:hover {
   background-color: #66b1ff;
   border-color: #66b1ff;
@@ -330,6 +333,7 @@
   color: var(--mep-text-primary);
   transition: var(--mep-transition);
 }
+
 .btn-export:hover {
   background-color: var(--mep-bg-card-hover);
   border-color: var(--mep-border-hover);
@@ -344,11 +348,13 @@
   font-weight: 600;
   transition: var(--mep-transition);
 }
+
 .btn-delete:hover:not(:disabled) {
   background-color: var(--mep-status-err);
   border-color: var(--mep-status-err);
   color: #FFF;
 }
+
 .btn-delete:disabled {
   opacity: 0.4;
   cursor: not-allowed;
@@ -365,6 +371,7 @@
   font-weight: 500;
   transition: var(--mep-transition);
 }
+
 .btn-upload-file:hover:not(:disabled) {
   background-color: rgba(64, 158, 255, 0.25);
   border-color: var(--mep-accent-blue);
@@ -386,14 +393,17 @@
 .table-container::-webkit-scrollbar {
   height: 8px;
 }
+
 .table-container::-webkit-scrollbar-track {
   background: var(--mep-scrollbar-track);
   border-radius: 4px;
 }
+
 .table-container::-webkit-scrollbar-thumb {
   background: var(--mep-scrollbar-thumb);
   border-radius: 4px;
 }
+
 .table-container::-webkit-scrollbar-thumb:hover {
   background: var(--mep-scrollbar-thumb-hover);
 }
@@ -498,6 +508,7 @@
 .cursor-not-allowed {
   cursor: not-allowed !important;
 }
+
 .cursor-not-allowed:hover::after {
   display: none;
 }
@@ -516,6 +527,7 @@
   border-radius: 6px;
   transition: var(--mep-transition);
 }
+
 .result-tag-badge:hover {
   transform: scale(1.04);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
@@ -527,6 +539,7 @@
   text-decoration: underline;
   transition: var(--mep-transition);
 }
+
 .download-btn:hover {
   color: #85CE61;
 }
@@ -540,6 +553,7 @@
   border-radius: 4px;
   transition: var(--mep-transition);
 }
+
 .btn-rerun-mini:hover {
   background-color: var(--mep-status-warn);
   border-color: var(--mep-status-warn);
@@ -559,6 +573,7 @@
   align-items: center;
   width: 100%;
 }
+
 .progress-bar-inline {
   width: 100%;
 }
@@ -616,9 +631,15 @@
 .mep-spin-icon {
   animation: mep-spin 1s linear infinite;
 }
+
 @keyframes mep-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .detail-body {
@@ -795,11 +816,13 @@
   background-color: var(--mep-bg-surface);
   transition: var(--mep-transition);
 }
+
 .clean-state-box h4 {
   margin: 14px 0 6px;
   color: var(--mep-status-ok);
   font-size: 16px;
 }
+
 .clean-state-box p {
   color: var(--mep-text-muted);
 }
@@ -906,14 +929,17 @@
 .images-strip::-webkit-scrollbar {
   height: 8px;
 }
+
 .images-strip::-webkit-scrollbar-track {
   background: var(--mep-scrollbar-track);
   border-radius: 4px;
 }
+
 .images-strip::-webkit-scrollbar-thumb {
   background: var(--mep-scrollbar-thumb);
   border-radius: 4px;
 }
+
 .images-strip::-webkit-scrollbar-thumb:hover {
   background: var(--mep-scrollbar-thumb-hover);
 }
@@ -977,6 +1003,7 @@
 .log-line {
   margin-bottom: 3px;
 }
+
 .log-index,
 .log-idx {
   color: var(--mep-accent-blue);
@@ -1097,6 +1124,7 @@
   font-weight: 500;
   transition: var(--mep-transition);
 }
+
 .btn-rerun:hover {
   background-color: var(--mep-status-warn);
   color: #1D1E1F;
@@ -1111,6 +1139,7 @@
   background-color: transparent !important;
   border-color: var(--mep-border) !important;
 }
+
 :deep(.el-table th.el-table__cell .el-checkbox__input.is-indeterminate .el-checkbox__inner::before),
 :deep(.el-table th.el-table__cell .el-checkbox__input.is-indeterminate .el-checkbox__inner::after) {
   display: none !important;
@@ -1130,21 +1159,25 @@
     color: #475569;
     border-color: #E2E8F0;
   }
+
   .mep-container:not(.theme-dark) .kpi-icon.ok {
     background: #ECFDF5;
     color: #16A34A;
     border-color: #A7F3D0;
   }
+
   .mep-container:not(.theme-dark) .kpi-icon.err {
     background: #FEF2F2;
     color: #DC2626;
     border-color: #FECACA;
   }
+
   .mep-container:not(.theme-dark) .kpi-icon.running {
     background: #FFFBEB;
     color: #D97706;
     border-color: #FDE68A;
   }
+
   .mep-container:not(.theme-dark) .kpi-icon.waiting {
     background: #F8FAFC;
     color: #64748B;
@@ -1157,21 +1190,25 @@
   color: #475569;
   border-color: #E2E8F0;
 }
+
 .theme-light .kpi-icon.ok {
   background: #ECFDF5;
   color: #16A34A;
   border-color: #A7F3D0;
 }
+
 .theme-light .kpi-icon.err {
   background: #FEF2F2;
   color: #DC2626;
   border-color: #FECACA;
 }
+
 .theme-light .kpi-icon.running {
   background: #FFFBEB;
   color: #D97706;
   border-color: #FDE68A;
 }
+
 .theme-light .kpi-icon.waiting {
   background: #F8FAFC;
   color: #64748B;
@@ -1186,6 +1223,7 @@
   .kpi-cards-grid {
     grid-template-columns: repeat(3, 1fr);
   }
+
   .modal-stats-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -1196,26 +1234,32 @@
   .kpi-cards-grid {
     grid-template-columns: repeat(2, 1fr);
   }
+
   .table-action-bar {
     flex-direction: column;
     align-items: flex-start;
   }
+
   .action-buttons {
     width: 100%;
     justify-content: flex-start;
   }
+
   .detail-header-card {
     flex-direction: column;
   }
+
   .review-actions-bar {
     flex-direction: column;
     align-items: stretch;
   }
+
   .review-main-btns,
   .review-sub-btns {
     width: 100%;
     justify-content: flex-start;
   }
+
   .spacer {
     display: none;
   }
@@ -1226,26 +1270,32 @@
   .mep-container {
     padding: 10px;
   }
+
   .kpi-cards-grid {
     grid-template-columns: 1fr;
   }
+
   .toolbar {
     flex-direction: column;
     align-items: stretch;
   }
+
   .toolbar-select,
   .toolbar-date,
   .toolbar-search {
     flex: 1 1 100%;
     width: 100% !important;
   }
+
   .review-grid-inputs {
     flex-direction: column;
   }
+
   .review-col-user {
     flex: 1 1 100%;
     width: 100%;
   }
+
   .modal-stats-grid {
     grid-template-columns: 1fr;
   }

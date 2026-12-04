@@ -18,7 +18,7 @@ from sql import (
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
     get_task_status, get_task_report_link
 )
-from minio_storage import minio_storage, MINIO_PREFIX
+from minio_storage import minio_storage, MEP_PAYMENT_MINIO__PREFIX
 from detail_builder import safe_id
 
 app = FastAPI(title="MEP Payment AI Worker Service", version="2.0")
@@ -209,7 +209,7 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
                     f"⚠️ [Progress Warning] Không thể cập nhật tiến độ: {prog_err}")
 
         update_task_status(keyid=keyid, status="RUNNING",
-                           reason="AI đang bóc tách bản vẽ & đối soát...", progress=5)
+                        reason="AI đang bóc tách bản vẽ & đối soát...", progress=5)
 
         pdf_drawings = session_dir / "drawings"
         pdf_gatepass = session_dir / "gatepass"
@@ -230,6 +230,7 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
             status_callback=on_pipeline_progress,
             evidence_dir=str(evidence_dir)
         )
+
         file_name = Path(final_excel_path).name
         download_link = f"/mep_payment/files/{file_name}"
 
@@ -447,7 +448,8 @@ REPORT_XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.
 
 def validate_report_filename(filename: str):
     if "/" in filename or "\\" in filename or ":" in filename or Path(filename).suffix.lower() != ".xlsx":
-        raise HTTPException(status_code=404, detail="Chưa có file Excel báo cáo cho hồ sơ này.")
+        raise HTTPException(
+            status_code=404, detail="Chưa có file Excel báo cáo cho hồ sơ này.")
 
 
 def stream_excel_report(object_key: str | None, filename: str):
@@ -458,7 +460,8 @@ def stream_excel_report(object_key: str | None, filename: str):
         return StreamingResponse(
             minio_storage.stream_object(response),
             media_type=REPORT_XLSX_TYPE,
-            headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+            headers={
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
         )
     return None
 
@@ -467,7 +470,8 @@ def local_excel_report(filename: str):
     path = FINAL_REPORT_DIR / filename
     if path.is_file() and path.resolve().parent == FINAL_REPORT_DIR.resolve():
         return FileResponse(path, filename=filename, media_type=REPORT_XLSX_TYPE)
-    raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel. Vui lòng chạy lại hồ sơ.")
+    raise HTTPException(
+        status_code=404, detail="Không tìm thấy báo cáo Excel. Vui lòng chạy lại hồ sơ.")
 
 
 def get_excel_report(keyid: str, requested_filename: str | None = None):
@@ -476,17 +480,20 @@ def get_excel_report(keyid: str, requested_filename: str | None = None):
     filename = link[len(prefix):] if link and link.startswith(prefix) else ""
     validate_report_filename(filename)
     if requested_filename is not None and filename != requested_filename:
-        raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
+        raise HTTPException(
+            status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
 
     if minio_storage.is_available():
-        key = minio_storage.find_task_object(keyid, "reports", filename, month=month)
+        key = minio_storage.find_task_object(
+            keyid, "reports", filename, month=month)
         response = stream_excel_report(key, filename)
         if response is not None:
             return response
 
     if unique_link:
         return local_excel_report(filename)
-    raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
+    raise HTTPException(
+        status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
 
 
 @app.get("/mep_payment/reports/{keyid}")
@@ -504,7 +511,8 @@ def download_task_report_file(keyid: str, filename: str):
 def download_report_file(filename: str):
     validate_report_filename(filename)
     if minio_storage.is_available():
-        response = stream_excel_report(minio_storage.find_report_file(filename), filename)
+        response = stream_excel_report(
+            minio_storage.find_report_file(filename), filename)
         if response is not None:
             return response
     return local_excel_report(filename)

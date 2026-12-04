@@ -42,7 +42,7 @@ def cfb_streams(data: bytes):
         ssz = 1 << struct.unpack_from("<H", data, 30)[0]
         mssz = 1 << struct.unpack_from("<H", data, 32)[0]
         (n_fat, dir_start, _, mini_cutoff, minifat_start, n_minifat,
-         difat_start, n_difat) = struct.unpack_from("<8I", data, 44)
+        difat_start, n_difat) = struct.unpack_from("<8I", data, 44)
 
         def sec(i): return data[(i + 1) * ssz:(i + 2) * ssz]
         per = ssz // 4
@@ -94,7 +94,7 @@ def cfb_streams(data: bytes):
                 continue
             if size < mini_cutoff:
                 b = b"".join(mini_stream[i * mssz:(i + 1) * mssz]
-                             for i in chain(start, minifat))[:size]
+                            for i in chain(start, minifat))[:size]
             else:
                 b = read(start, size)
             out.append((name, b))
