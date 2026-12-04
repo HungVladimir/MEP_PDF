@@ -83,44 +83,53 @@ def read_text(path):
         return None
 
 
-def diff_lines(comparison):
+def diff_rows(comparison):
+    """Trả về hai ô cho mỗi hàng hiển thị, kèm số dòng và màu riêng."""
+    blank = (None, "", "blank")
     if comparison.status == UNREADABLE:
-        yield comparison.error, "message"
+        yield (None, comparison.error, "message"), blank
         return
     if comparison.status == UNCHANGED:
-        yield f"{comparison.path}\nKhông thay đổi.\n", "message"
+        note = (None, "Không thay đổi.", "message")
+        yield note, note
         return
 
     old, new = read_text(comparison.original), read_text(comparison.updated)
     if old is None or new is None:
-        yield f"{comparison.path}\n{comparison.status}. Không có diff từng dòng cho file nhị phân hoặc bảng mã chưa hỗ trợ.\n", "message"
+        note = (None, "File nhị phân hoặc bảng mã chưa hỗ trợ.", "message")
+        yield note if comparison.original else blank, note if comparison.updated else blank
         return
     if old == new:
         message = ("Nội dung chữ giống nhau. File khác ở kiểu xuống dòng hoặc bảng mã."
                    if comparison.status == CHANGED else "File trống.")
-        yield f"{comparison.path}\n{comparison.status}. {message}\n", "message"
+        note = (None, message, "message")
+        yield note if comparison.original else blank, note if comparison.updated else blank
         return
 
-    diff = difflib.unified_diff(
-        old.splitlines(keepends=True), new.splitlines(keepends=True),
-        fromfile=f"a/{comparison.path}" if comparison.original else "/dev/null",
-        tofile=f"b/{comparison.path}" if comparison.updated else "/dev/null",
-        n=3,
-    )
-    for index, line in enumerate(diff):
-        if index < 2 or line.startswith("@@"):
-            style = "header"
-        elif line.startswith("+"):
-            style = "added"
-        elif line.startswith("-"):
-            style = "removed"
-        else:
-            style = "context"
-        if line.endswith("\n"):
-            yield line, style
-        else:
-            yield line + "\n", style
-            yield "\\ Không có ký tự xuống dòng ở cuối file\n", "message"
+    left = old.splitlines(keepends=True)
+    right = new.splitlines(keepends=True)
+    matcher = difflib.SequenceMatcher(None, left, right)
+
+    def cell(lines, index, end, style):
+        if index >= end:
+            return blank
+        text = lines[index]
+        if not text.endswith("\n"):
+            text += "  [Không xuống dòng ở cuối file]"
+        return index + 1, text.removesuffix("\n"), style
+
+    for group in matcher.get_grouped_opcodes(3):
+        _, left_start, _, right_start, _ = group[0]
+        _, _, left_end, _, right_end = group[-1]
+        left_range = f"Dòng {left_start + 1}–{left_end}" if left_end > left_start else ""
+        right_range = f"Dòng {right_start + 1}–{right_end}" if right_end > right_start else ""
+        yield (None, left_range, "header"), (None, right_range, "header")
+        for change, left_start, left_end, right_start, right_end in group:
+            old_style = "context" if change == "equal" else "removed"
+            new_style = "context" if change == "equal" else "added"
+            for offset in range(max(left_end - left_start, right_end - right_start)):
+                yield (cell(left, left_start + offset, left_end, old_style),
+                       cell(right, right_start + offset, right_end, new_style))
 
 
 class CompareApp:
@@ -133,6 +142,7 @@ class CompareApp:
         self.updated = tk.StringVar()
         self.only_differences = tk.BooleanVar(value=False)
         self.summary = tk.StringVar(value="Chọn thư mục bản gốc và bản mới để bắt đầu.")
+        self.diff_title = tk.StringVar(value="Chọn file để xem thay đổi")
         self.comparisons = []
 
         controls = ttk.Frame(root, padding=12)
@@ -156,9 +166,8 @@ class CompareApp:
         file_panel, diff_panel = ttk.Frame(panes), ttk.Frame(panes)
         panes.add(file_panel, weight=1)
         panes.add(diff_panel, weight=3)
-        for panel in (file_panel, diff_panel):
-            panel.columnconfigure(0, weight=1)
-            panel.rowconfigure(0, weight=1)
+        file_panel.columnconfigure(0, weight=1)
+        file_panel.rowconfigure(0, weight=1)
 
         self.files = ttk.Treeview(file_panel, columns=("path", "status"), show="headings", selectmode="browse", height=9)
         self.files.heading("path", text="Đường dẫn tương đối")
@@ -171,18 +180,41 @@ class CompareApp:
         file_scroll.grid(row=0, column=1, sticky="ns")
         self.files.configure(yscrollcommand=file_scroll.set)
 
-        self.diff = tk.Text(diff_panel, wrap="none", font="TkFixedFont", state="disabled", padx=8, pady=6)
-        self.diff.grid(row=0, column=0, sticky="nsew")
-        self.diff.tag_configure("added", background="#e6ffec", foreground="#116329")
-        self.diff.tag_configure("removed", background="#ffebe9", foreground="#82071e")
-        self.diff.tag_configure("header", background="#ddf4ff", foreground="#0550ae")
-        self.diff.tag_configure("message", foreground="#57606a")
-        vertical = ttk.Scrollbar(diff_panel, command=self.diff.yview)
-        vertical.grid(row=0, column=1, sticky="ns")
-        horizontal = ttk.Scrollbar(diff_panel, orient="horizontal", command=self.diff.xview)
-        horizontal.grid(row=1, column=0, sticky="ew")
-        self.diff.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        ttk.Label(diff_panel, textvariable=self.diff_title, padding=(0, 8, 0, 4)).grid(
+            row=0, column=0, columnspan=2, sticky="w"
+        )
+        diff_panel.rowconfigure(2, weight=1)
+        self.diff_panes = []
+        for column, title in enumerate(("Bản gốc", "Bản mới")):
+            diff_panel.columnconfigure(column, weight=1, uniform="diff")
+            ttk.Label(diff_panel, text=title, padding=(8, 4)).grid(row=1, column=column, sticky="ew")
+            pane = tk.Text(
+                diff_panel, width=50, height=12, wrap="none", font="TkFixedFont",
+                state="disabled", padx=8, pady=6
+            )
+            pane.grid(row=2, column=column, sticky="nsew")
+            pane.tag_configure("added", background="#e6ffec", foreground="#116329")
+            pane.tag_configure("removed", background="#ffebe9", foreground="#82071e")
+            pane.tag_configure("header", background="#ddf4ff", foreground="#0550ae")
+            pane.tag_configure("blank", background="#f6f8fa")
+            pane.tag_configure("message", foreground="#57606a")
+            horizontal = ttk.Scrollbar(diff_panel, orient="horizontal", command=pane.xview)
+            horizontal.grid(row=3, column=column, sticky="ew")
+            pane.configure(xscrollcommand=horizontal.set)
+            self.diff_panes.append(pane)
+
+        self.diff_scroll = ttk.Scrollbar(diff_panel, command=self.diff_panes[0].yview)
+        self.diff_scroll.grid(row=2, column=2, sticky="ns")
+        left, right = self.diff_panes
+        left.configure(yscrollcommand=lambda first, last: self.sync_scroll(right, first, last))
+        right.configure(yscrollcommand=lambda first, last: self.sync_scroll(left, first, last))
         ttk.Label(root, textvariable=self.summary, padding=(12, 8)).pack(fill="x")
+
+    def sync_scroll(self, other, first, last):
+        self.diff_scroll.set(first, last)
+        position = float(first)
+        if abs(other.yview()[0] - position) > 0.000001:
+            other.yview_moveto(position)
 
     def browse(self, variable):
         folder = filedialog.askdirectory(parent=self.root)
@@ -220,21 +252,24 @@ class CompareApp:
 
     def show_diff(self, _event=None):
         selected = self.files.selection()
-        self.diff.configure(state="normal")
-        self.diff.delete("1.0", "end")
+        file = self.comparisons[int(selected[0])] if selected else None
+        self.diff_title.set(f"{file.path}  ·  {file.status}" if file else "Không có file trong danh sách")
+        for pane in self.diff_panes:
+            pane.configure(state="normal")
+            pane.delete("1.0", "end")
         try:
-            if selected:
-                file = self.comparisons[int(selected[0])]
-                for line, style in diff_lines(file):
-                    self.diff.insert("end", line, style)
-            else:
-                self.diff.insert("end", "Không có file trong danh sách.", "message")
+            if file:
+                for row in diff_rows(file):
+                    for pane, (number, line, style) in zip(self.diff_panes, row):
+                        gutter = f"{number:>6}  │  " if number is not None else " " * 11
+                        pane.insert("end", gutter + line + "\n", style)
         except OSError as exc:
-            self.diff.insert("end", f"Không đọc được file: {exc}", "message")
+            self.diff_panes[0].insert("end", f"Không đọc được file: {exc}", "message")
         finally:
-            self.diff.configure(state="disabled")
-            self.diff.yview_moveto(0)
-            self.diff.xview_moveto(0)
+            for pane in self.diff_panes:
+                pane.configure(state="disabled")
+                pane.yview_moveto(0)
+                pane.xview_moveto(0)
 
 
 if __name__ == "__main__":
