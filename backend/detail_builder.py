@@ -183,6 +183,8 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
 
         if target_s1:
             df_s1 = xl.parse(target_s1)
+            if not df_s1.empty and df_s1.iat[0, 0] == "Tổng chi phí":
+                df_s1 = df_s1.iloc[1:]
             total_items = len(df_s1)
 
             # Xác định các cột Bản vẽ (loại trừ toàn bộ các cột thông tin metadata hệ thống/dự toán)
@@ -197,7 +199,7 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                     'description', 'tên vật tư', 'ten vat tu', 'tên hàng', 'diễn giải',
                     'specification', 'quy cách', 'quy cach', 'thông số',
                     'unit', 'đơn vị', 'don vi', 'dvt',
-                    'material cost', 'labor cost', 'đơn giá', 'don gia', 'cost',
+                    'material cost', 'labor cost', 'đơn giá', 'don gia', 'cost', 'chi phí vật tư', 'chi phí nhân công',
                     'khối lượng tổng', 'khoi luong tong', 'tổng kl', 'kl tổng', 'total qty', 'khối lượng',
                     'phụ trội', 'phu troi', 'extra',
                     'ghi chú', 'ghi chu', 'remark', 'note', 'kết quả', 'ket qua'

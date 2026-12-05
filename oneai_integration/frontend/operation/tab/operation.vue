@@ -93,9 +93,9 @@
                     Cancel
                 </el-button>
 
-                <!-- 4. NÚT EXPORT (.CSV) -->
-                <el-button :size="buttonSize" class="btn-export" @click="handleExportCsv">
-                    <i class="bi bi-box-arrow-in-down me-1"></i> Export (.csv)
+                <el-button :size="buttonSize" class="btn-export" :loading="isDownloadingReports"
+                    :disabled="hasDrafts" @click="handleDownloadReports">
+                    <i class="bi bi-box-arrow-in-down me-1"></i> Tải báo cáo theo bộ lọc
                 </el-button>
 
                 <!-- VẠCH NGĂN CÁCH NHẸ TRÁNH BẤM NHẦM NÚT XÓA -->
@@ -1471,6 +1471,29 @@ const handleDelete = async () => {
 }
 
 // 9. THAO TÁC TẢI BÁO CÁO (BLOB DOWNLOAD CHỐNG CHẶN)
+const saveReportBlob = (data, filename) => {
+    const blobUrl = window.URL.createObjectURL(data)
+    const link = document.createElement('a')
+    link.href = blobUrl
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.URL.revokeObjectURL(blobUrl)
+}
+
+const reportDownloadError = async (err, fallback) => {
+    const data = err.response?.data
+    if (data instanceof Blob) {
+        try {
+            return JSON.parse(await data.text()).detail || fallback
+        } catch {
+            return fallback
+        }
+    }
+    return data?.detail || fallback
+}
+
 const handleDownloadFile = async (row) => {
     if (!row.RESULT_LINK) return
 
@@ -1481,66 +1504,58 @@ const handleDownloadFile = async (row) => {
         ElMessage.info("Đang chuẩn bị tải file báo cáo...")
         const url = `${FASTAPI_BASE_URL}/mep_payment/reports/${encodeURIComponent(row.KEYID)}`
         const res = await axios.get(url, { responseType: 'blob' })
-        const blobUrl = window.URL.createObjectURL(res.data)
         const disposition = res.headers['content-disposition'] || ''
         const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)
         const quotedName = disposition.match(/filename="?([^";]+)"?/i)
         const filename = encodedName ? decodeURIComponent(encodedName[1])
-            : quotedName?.[1] || `Bao_Cao_${row.KEYID}.xlsx`
-        const link = document.createElement('a')
-        link.href = blobUrl
-        link.download = filename
-        document.body.appendChild(link)
-        link.click()
-        document.body.removeChild(link)
-        window.URL.revokeObjectURL(blobUrl)
+            : quotedName?.[1] || `${row.KEYID}.xlsx`
+        saveReportBlob(res.data, filename)
 
         ElMessage.success("Tải file thành công!")
     } catch (err) {
-        const data = err.response?.data
-        let message = data?.detail
-        if (data instanceof Blob) {
-            try {
-                message = JSON.parse(await data.text()).detail
-            } catch {
-                // Use the default message for non-JSON responses.
-            }
-        }
-        ElMessage.error(message || 'Không thể tải báo cáo Excel.')
+        ElMessage.error(await reportDownloadError(err, 'Không thể tải báo cáo Excel.'))
     }
 }
 
-// 10. XUẤT CSV (EXPORT .CSV)
-const handleExportCsv = () => {
-    if (tableData.value.length === 0) {
-        ElMessage.warning("Không có dữ liệu để xuất file CSV.")
-        return
+const isDownloadingReports = ref(false)
+const handleDownloadReports = async () => {
+    if (isDownloadingReports.value || hasDrafts.value) return
+    const filters = [selectedStatus.value || 'ALL', selectedMonth.value || 'ALL', appliedSearchKeyword]
+    const batchPageSize = 100
+    isDownloadingReports.value = true
+    try {
+        const count = await get_total_row(...filters)
+        const pageCount = Math.ceil(Number(count?.[0]?.TOTAL || 0) / batchPageSize)
+        const keyids = new Set()
+        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+            const rows = await get_data_page(pageNumber, batchPageSize, ...filters)
+            for (const row of rows || []) {
+                if (row.STATUS !== 'COMPLETED' || !row.RESULT_LINK || !row.KEYID) continue
+                const errorCount = Number(row.ERROR_COUNT || 0)
+                if (filters[0] === 'OK' && errorCount !== 0) continue
+                if (filters[0] === 'ERR' && errorCount <= 0) continue
+                keyids.add(row.KEYID)
+            }
+        }
+        if (!keyids.size) {
+            ElMessage.warning('Không có báo cáo hoàn tất theo bộ lọc hiện tại.')
+            return
+        }
+
+        const res = await axios.post(`${FASTAPI_BASE_URL}/mep_payment/reports/batch`,
+            { keyids: [...keyids] }, { responseType: 'blob' })
+        saveReportBlob(res.data, 'Bao_cao_MEP.zip')
+        const skipped = Number(res.headers['x-skipped-reports'] || 0)
+        if (skipped) {
+            ElMessage.warning(`Đã tải ${keyids.size - skipped} báo cáo. ${skipped} hồ sơ không có file tải được.`)
+        } else {
+            ElMessage.success(`Đã tải ${keyids.size} báo cáo.`)
+        }
+    } catch (err) {
+        ElMessage.error(await reportDownloadError(err, 'Không thể tải báo cáo theo bộ lọc.'))
+    } finally {
+        isDownloadingReports.value = false
     }
-
-    const headers = ['STT', 'KEYID', 'TASK_NAME', 'PAYMENT_MONTH', 'PIC', 'PART_NAME', 'GROUP_NAME', 'STATUS', 'ERROR_COUNT']
-    const csvContent = [
-        headers.join(','),
-        ...tableData.value.map(row => [
-            row.STT,
-            `"${row.KEYID || ''}"`,
-            `"${row.TASK_NAME || ''}"`,
-            `"${row.PAYMENT_MONTH || ''}"`,
-            `"${row.PIC || ''}"`,
-            `"${row.PART_NAME || ''}"`,
-            `"${row.GROUP_NAME || ''}"`,
-            `"${row.STATUS || ''}"`,
-            row.ERROR_COUNT || 0
-        ].join(','))
-    ].join('\n')
-
-    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' })
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `MEP_Payment_${new Date().toISOString().slice(0, 10)}.csv`
-    a.click()
-    URL.revokeObjectURL(url)
-    ElMessage.success("Đã xuất file CSV thành công!")
 }
 
 // 11. TIẾP NHẬN UPLOAD FILE EXCEL

@@ -260,49 +260,45 @@ class MinioStorageManager:
 
         return total_deleted
 
-    def move_task_month(self, keyid: str, old_month: str, new_month: str) -> int:
-        """
-        Di chuyển toàn bộ objects của task từ thư mục tháng cũ sang tháng mới trên MinIO (Server-side Copy).
-        mep_payment/<old_month>/<safe_key>/... -> mep_payment/<new_month>/<safe_key>/...
-        Không tải file về máy, tốc độ cực nhanh (~0.2s - 0.3s cho toàn bộ 25 files).
-        """
-        if not self.is_available() or not keyid or not old_month or not new_month:
-            return 0
+    def copy_task_for_move(self, old_keyid, old_month, new_keyid, new_month):
+        if not self.is_available():
+            return []
 
-        safe_key = str(keyid).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
-        safe_old_m = str(old_month).replace('/', '_').replace('\\', '_').strip()
-        safe_new_m = str(new_month).replace('/', '_').replace('\\', '_').strip()
+        old_prefix = self.get_obj_key(old_keyid, "", "", month=old_month)
+        new_prefix = self.get_obj_key(new_keyid, "", "", month=new_month)
+        if old_prefix == new_prefix:
+            return []
 
-        if safe_old_m == safe_new_m:
-            return 0
+        def object_keys(prefix):
+            objects = self.client.list_objects(self.bucket_name, prefix=prefix, recursive=True)
+            return [obj.object_name for obj in objects
+                    if obj.object_name[len(prefix):].split("/", 1)[0] in ("inputs", "reports", "images", "cache")]
 
-        old_prefix = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_old_m}/{safe_key}/"
-        new_prefix = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_new_m}/{safe_key}/"
+        source_prefixes = [old_prefix, self.get_obj_key(old_keyid, "", "")]
+        if not old_month:
+            source_prefixes.append(self.get_obj_key(old_keyid, "", "", month=time.strftime("%Y-%m")))
+        existing = set(object_keys(new_prefix))
+        copies = {}
+        for source_prefix in dict.fromkeys(source_prefixes):
+            if source_prefix == new_prefix:
+                continue
+            for source in object_keys(source_prefix):
+                target = new_prefix + source[len(source_prefix):]
+                if target in existing:
+                    raise FileExistsError(f"Tệp đích đã tồn tại trên MinIO: {target}")
+                copies.setdefault(target, source)
 
-        count = 0
+        from minio.commonconfig import CopySource
+        copied = []
         try:
-            from minio.commonconfig import CopySource
-            objects = list(self.client.list_objects(self.bucket_name, prefix=old_prefix, recursive=True))
-            for obj in objects:
-                old_key = obj.object_name
-                new_key = old_key.replace(old_prefix, new_prefix, 1)
-                try:
-                    self.client.copy_object(
-                        self.bucket_name,
-                        new_key,
-                        CopySource(self.bucket_name, old_key)
-                    )
-                    self.client.remove_object(self.bucket_name, old_key)
-                    count += 1
-                except Exception as copy_err:
-                    print(f"⚠️ [MinIO Move Error] {old_key} -> {new_key}: {copy_err}")
-
-            if count > 0:
-                print(f"🚚 [MinIO Move] Đã dời thành công {count} objects của {safe_key} từ {safe_old_m} sang {safe_new_m}")
-            return count
-        except Exception as exc:
-            print(f"⚠️ [MinIO Move Warning] Lỗi khi dời folder task {safe_key}: {exc}")
-            return count
+            for target, source in copies.items():
+                self.client.copy_object(self.bucket_name, target, CopySource(self.bucket_name, source))
+                copied.append((source, target))
+        except Exception:
+            for _, target in copied:
+                self.remove_object(target)
+            raise
+        return copied
 
     def find_task_object(self, keyid: str, subfolder: str, filename: str, month: Optional[str] = None) -> Optional[str]:
         """

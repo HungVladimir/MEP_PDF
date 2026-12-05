@@ -220,7 +220,6 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
     code_row = None
     extra_idx = None
     remark_idx = None
-    total_idx = None
     drawing_indices = {}
     max_header_row = 0
 
@@ -266,13 +265,6 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
                 print(f"+ Đã chốt cột Remark (Vendor) tại vị trí: {col_idx}")
                 continue
 
-            if total_idx is None and cell_val_clean in {
-                'sốlượng', 'khốilượng', 'khốilượngtổng', 'tổngkhốilượng',
-            }:
-                total_idx = col_idx
-                max_header_row = max(max_header_row, row_idx)
-                continue
-
             value = df_raw.iloc[row_idx, col_idx]
             drawing_key = drawing_number_key(value)
             named_drawing = re.match(r"^(?:bảnvẽ|bv|drawingno)[.:\-]?\w", cell_val_clean)
@@ -290,8 +282,6 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
             f"❌ Không tìm thấy cột '{code_col_name}' trong 20 dòng đầu của file Vendor!")
 
     base_pairs = [(code_idx, config.VENDOR_COL_CODE)]
-    if total_idx is not None:
-        base_pairs.append((total_idx, 'VENDOR_TOTAL'))
     if extra_idx is not None:
         base_pairs.append((extra_idx, 'VENDOR_EXTRA'))
     else:
@@ -593,6 +583,8 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
         "chênh lệch (gate pass - cần mang)": 20,
         "phụ trội": 10,
         "remark": 10,
+        "chi phí vật tư": 18,
+        "chi phí nhân công": 20,
         "note": 35,
         "kết luận đối soát": 38,
     }
@@ -627,6 +619,8 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
         max_lines = 1
         for col_idx in range(1, ws.max_column + 1):
             cell = ws.cell(row=row_idx, column=col_idx)
+            if cell.data_type == 'f':
+                continue
             val = str(cell.value or '')
             if '\n' in val:
                 max_lines = max(max_lines, len(val.split('\n')))
@@ -649,13 +643,40 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
 # ==========================================
 
 
+def add_report_costs(ws):
+    columns = {cell.value: cell.column for cell in ws[1]}
+    material_cost = columns["Remark"] + 1
+    labor_cost = material_cost + 1
+    ws.insert_cols(material_cost, 2)
+    ws.insert_rows(2)
+    ws.cell(2, 1, "Tổng chi phí")
+    ws.cell(1, material_cost, "Chi phí vật tư")
+    ws.cell(1, labor_cost, "Chi phí nhân công")
+    for column in (material_cost, labor_cost):
+        heading = ws.cell(1, column)
+        heading._style = ws.cell(1, columns["Remark"])._style
+        letter = get_column_letter(column)
+        total = f"=SUM({letter}3:{letter}{ws.max_row})" if ws.max_row >= 3 else "=0"
+        ws.cell(2, column, total).font = Font(bold=True)
+        for row in range(2, ws.max_row + 1):
+            ws.cell(row, column).number_format = '#,##0;-#,##0;"-"'
+
+    for row in range(3, ws.max_row + 1):
+        price_m, price_l, qty, extra, remark = (
+            f"{get_column_letter(columns[name])}{row}"
+            for name in ("Material Cost", "Labor Cost", "Khối lượng tổng", "Phụ trội", "Remark")
+        )
+        ws.cell(row, material_cost, f'=IF(AND({remark}="",COUNT({price_m},{qty})=2),{price_m}*{qty},"")')
+        ws.cell(row, labor_cost,
+                f'=IF(COUNT({price_l},{qty})=2,{price_l}*{qty}*(1+IFERROR(VALUE({extra}),0)),"")')
+
+
 def additional_payment_rows(df_ai, df_vendor, drawing_columns):
     """Bổ sung lỗi chỉ xuất hiện khi kiểm tra ngược Sheet 3 hoặc so mã M–L."""
     vendor_drawings = df_vendor.attrs.get("vendor_drawings", [col for col in drawing_columns if col in df_vendor])
     vendor_codes = set()
     paid_qty = {}
     vendor_material_qty = {}
-    paid_total = {}
 
     def number(value):
         try:
@@ -679,7 +700,6 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             amounts[drawing] += amount
             if labor_basis is not None:
                 labor_basis[drawing] += amount
-        paid_total[code] = paid_total.get(code, 0.0) + number(row.get("VENDOR_TOTAL", 0))
 
     pdf_codes = set(df_ai["SDAC Code"].astype(str).str.strip().str.upper())
     pdf_vendor_qty = {}
@@ -697,8 +717,6 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             continue
         quantities = [(drawing, round(amount, 2)) for drawing, amount in paid_qty[code].items()
                       if round(amount, 2) != 0]
-        if not quantities and round(paid_total[code], 2):
-            quantities = [("Chung", round(paid_total[code], 2))]
         for drawing, amount in quantities:
             rows.append((code, drawing,
                          f"Thừa item thanh toán BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
@@ -950,6 +968,7 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
             note_col_idx = df_ai.columns.get_loc('Note') + 1 if 'Note' in df_ai.columns else len(df_ai.columns)
             ws1.cell(row=r_idx, column=note_col_idx).fill = red_fill
 
+    add_report_costs(ws1)
     # Tự động căn chỉnh độ rộng cột và chiều cao hàng (Auto-fit chuẩn layout excel2)
     auto_fit_columns_and_rows(ws1)
 

@@ -1,13 +1,18 @@
 import os
+import re
 import sys
 import shutil
 import time
+from contextlib import ExitStack
+from tempfile import TemporaryFile
 from urllib.parse import quote
 from pathlib import Path
+from zipfile import ZipFile
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 import pandas as pd
 
 from typing import Optional
@@ -16,7 +21,7 @@ from engine import run_mep_pipeline
 from sql import (
     update_task_status, update_review_decision, batch_upsert_tasks,
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
-    get_task_status, get_task_report_link
+    clear_task_month, get_task_location, get_task_status, get_task_report_link
 )
 from minio_storage import minio_storage, MEP_PAYMENT_MINIO__PREFIX
 from detail_builder import safe_id
@@ -30,7 +35,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Content-Disposition"]
+    expose_headers=["Content-Disposition", "X-Skipped-Reports"]
 )
 
 # 2. KHỞI TẠO THƯ MỤC LƯU TRỮ (TỰ THÍCH ỨNG LOCAL HOẶC SERVER)
@@ -78,6 +83,10 @@ class DeleteRowsRequest(BaseModel):
     reviewer: str = "PIC"
     user_id: Optional[str] = None
     roles: Optional[list] = None
+
+
+class ReportBatchRequest(BaseModel):
+    keyids: list[str]
 
 
 def check_user_permission(user_id: Optional[str] = None, roles: Optional[list] = None) -> dict:
@@ -453,25 +462,39 @@ def stream_excel_report(object_key: str | None, filename: str):
         return None
     response = minio_storage.open_object(object_key)
     if response:
-        return StreamingResponse(
-            minio_storage.stream_object(response),
-            media_type=REPORT_XLSX_TYPE,
-            headers={
-                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
-        )
+        return excel_stream_response(response, filename)
     return None
 
 
-def local_excel_report(filename: str):
+def excel_stream_response(response, filename):
+    return StreamingResponse(
+        minio_storage.stream_object(response),
+        media_type=REPORT_XLSX_TYPE,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+    )
+
+
+def local_excel_path(filename: str):
     path = FINAL_REPORT_DIR / filename
     if path.is_file() and path.resolve().parent == FINAL_REPORT_DIR.resolve():
-        return FileResponse(path, filename=filename, media_type=REPORT_XLSX_TYPE)
+        return path
     raise HTTPException(
         status_code=404, detail="Không tìm thấy báo cáo Excel. Vui lòng chạy lại hồ sơ.")
 
 
-def get_excel_report(keyid: str, requested_filename: str | None = None):
-    link, month, unique_link = get_task_report_link(keyid)
+def local_excel_report(filename: str):
+    return FileResponse(local_excel_path(filename), filename=filename, media_type=REPORT_XLSX_TYPE)
+
+
+def report_download_name(keyid: str):
+    stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", keyid).strip(" .") or "Bao_cao"
+    if stem.split(".", 1)[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"{p}{i}" for p in ("COM", "LPT") for i in range(1, 10))}:
+        stem = "_" + stem
+    return f"{stem}.xlsx"
+
+
+def resolve_excel_report(keyid: str, requested_filename: str | None = None, completed_only=False):
+    link, month, unique_link = get_task_report_link(keyid, completed_only=completed_only)
     prefix = "/mep_payment/files/"
     filename = link[len(prefix):] if link and link.startswith(prefix) else ""
     validate_report_filename(filename)
@@ -482,14 +505,75 @@ def get_excel_report(keyid: str, requested_filename: str | None = None):
     if minio_storage.is_available():
         key = minio_storage.find_task_object(
             keyid, "reports", filename, month=month)
-        response = stream_excel_report(key, filename)
-        if response is not None:
-            return response
+        if key:
+            response = minio_storage.open_object(key)
+            if response is not None:
+                return filename, response, None
 
     if unique_link:
-        return local_excel_report(filename)
+        return filename, None, local_excel_path(filename)
     raise HTTPException(
         status_code=404, detail="Không tìm thấy báo cáo Excel của hồ sơ này.")
+
+
+def get_excel_report(keyid: str, requested_filename: str | None = None):
+    original_name, response, path = resolve_excel_report(keyid, requested_filename)
+    filename = original_name if requested_filename is not None else report_download_name(keyid)
+    if response is not None:
+        return excel_stream_response(response, filename)
+    return FileResponse(path, filename=filename, media_type=REPORT_XLSX_TYPE)
+
+
+@app.post("/mep_payment/reports/batch")
+def download_reports_batch(req: ReportBatchRequest):
+    keyids = list(dict.fromkeys(key.strip() for key in req.keyids if key.strip()))
+    if not keyids:
+        raise HTTPException(status_code=400, detail="Không có hồ sơ để tải báo cáo.")
+
+    archive = TemporaryFile(mode="w+b")
+    skipped = 0
+    names = set()
+    try:
+        with ZipFile(archive, "w") as bundle:
+            for keyid in keyids:
+                try:
+                    _, response, path = resolve_excel_report(keyid, completed_only=True)
+                except HTTPException as error:
+                    if error.status_code != 404:
+                        raise
+                    skipped += 1
+                    continue
+
+                filename = report_download_name(keyid)
+                stem = filename[:-5]
+                counter = 2
+                while filename.casefold() in names:
+                    filename = f"{stem}_{counter}.xlsx"
+                    counter += 1
+                names.add(filename.casefold())
+
+                if response is not None:
+                    chunks = minio_storage.stream_object(response)
+                    try:
+                        with bundle.open(filename, "w") as entry:
+                            for chunk in chunks:
+                                entry.write(chunk)
+                    finally:
+                        chunks.close()
+                else:
+                    bundle.write(path, arcname=filename)
+        if not names:
+            raise HTTPException(status_code=404, detail="Không tìm thấy báo cáo Excel để tải.")
+        archive.seek(0)
+        return StreamingResponse(
+            iter(lambda: archive.read(65536), b""), media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="Bao_cao_MEP.zip"',
+                     "X-Skipped-Reports": str(skipped)},
+            background=BackgroundTask(archive.close),
+        )
+    except BaseException:
+        archive.close()
+        raise
 
 
 @app.get("/mep_payment/reports/{keyid}")
@@ -512,6 +596,41 @@ def download_report_file(filename: str):
         if response is not None:
             return response
     return local_excel_report(filename)
+
+
+def move_local_task_files(old_keyid, new_keyid, rollback):
+    def rename(source, target):
+        if target.exists():
+            raise FileExistsError(f"Tệp hoặc thư mục đích đã tồn tại: {target.name}")
+        source.rename(target)
+        rollback.callback(target.rename, source)
+
+    old_safe = safe_id(old_keyid)
+    new_safe = safe_id(new_keyid)
+    if old_safe == new_safe:
+        return
+
+    old_cache = f"{old_safe}_detail.json"
+    new_cache = f"{new_safe}_detail.json"
+    prefix = f"session_{old_safe}_"
+    for root in {PRIVATE_EXCEL_DIR, PROJECT_STORAGE_DIR}:
+        for directory in root.iterdir():
+            if not directory.name.startswith(prefix) or not directory.is_dir():
+                continue
+            suffix = directory.name[len(prefix):]
+            if not suffix.isdigit():
+                continue
+            target = root / f"session_{new_safe}_{suffix}"
+            if target == directory:
+                continue
+            if (directory / old_cache).is_file():
+                rename(directory / old_cache, directory / new_cache)
+            rename(directory, target)
+
+    cache_path = FINAL_REPORT_DIR / old_cache
+    cache_target = FINAL_REPORT_DIR / new_cache
+    if cache_path != cache_target and cache_path.is_file():
+        rename(cache_path, cache_target)
 
 
 @app.post("/mep_payment/save_rows")
@@ -551,24 +670,38 @@ async def save_rows(req: SaveRowsRequest):
         print(
             f"📥 [FastAPI Worker] Nhận yêu cầu /save_rows ({len(req.rows)} dòng): {req.rows}")
 
-        # TỰ ĐỘNG DỜI FOLDER TRÊN MINIO NẾU USER SỬA THÁNG THANH TOÁN (PAYMENT_MONTH)
-        if minio_storage.is_available():
+        previous_objects = []
+        changed_locations = []
+        with ExitStack() as rollback:
             for r in req.rows:
-                if not r.get("isNew"):
-                    kid = str(r.get("KEYID", "")).strip()
-                    new_m = str(r.get("PAYMENT_MONTH", "")).strip()
-                    if kid and new_m:
-                        old_m = get_task_payment_month(kid)
-                        if old_m and old_m != new_m:
-                            try:
-                                moved = minio_storage.move_task_month(kid, old_m, new_m)
-                                if moved > 0:
-                                    print(f"📦 [save_rows] Đã dời {moved} files trên MinIO cho {kid} từ {old_m} sang {new_m}")
-                            except Exception as m_err:
-                                print(f"⚠️ [save_rows] Không thể dời MinIO folder: {m_err}")
-                            cache_task_month(kid, new_m)
+                if r.get("isNew") or not r.get("KEYID"):
+                    continue
+                new_id = str(r["KEYID"]).strip()
+                old_id = str(r.get("OLD_KEYID") or r.get("old_keyid") or new_id).strip()
+                new_month = str(r.get("PAYMENT_MONTH") or "").strip()
+                old_month, status = get_task_location(old_id)
+                if old_id == new_id and (old_month or "") == new_month:
+                    continue
+                if status is None:
+                    raise HTTPException(status_code=404, detail=f"Không tìm thấy hồ sơ {old_id} để chuyển tệp.")
+                if status == "RUNNING":
+                    raise HTTPException(status_code=409, detail=f"Hồ sơ {old_id} đang chạy AI. Vui lòng đợi xử lý xong.")
 
-        count = batch_upsert_tasks(req.rows)
+                for source, target in minio_storage.copy_task_for_move(old_id, old_month, new_id, new_month):
+                    rollback.callback(minio_storage.remove_object, target)
+                    previous_objects.append(source)
+                if old_id != new_id:
+                    move_local_task_files(old_id, new_id, rollback)
+                changed_locations.append((old_id, new_id, new_month))
+
+            count = batch_upsert_tasks(req.rows)
+            rollback.pop_all()
+
+        for old_id, new_id, new_month in changed_locations:
+            clear_task_month(old_id)
+            cache_task_month(new_id, new_month)
+        for source in previous_objects:
+            minio_storage.remove_object(source)
         return {"status": "ok", "message": f"Đã lưu thành công {count} bản ghi vào Database."}
     except HTTPException:
         raise
@@ -693,7 +826,7 @@ async def get_task_detail(
             cache_task_month(keyid, month)
 
         # Tự động đồng bộ số lỗi vào Oracle DB nếu có sự lệch số giữa DB và chi tiết bóc tách
-        def _check_and_sync_db(detail_obj):
+        def _prepare_detail(detail_obj):
             if detail_obj and "error_count" in detail_obj:
                 try:
                     true_cnt = int(detail_obj["error_count"])
@@ -703,6 +836,11 @@ async def get_task_detail(
                         print(f"🔄 [Auto-sync Error Count] Đã tự động đồng bộ ERROR_COUNT {error_count} -> {true_cnt} cho {keyid}")
                 except Exception as sync_e:
                     print(f"⚠️ [Auto-sync Warning] {sync_e}")
+            if detail_obj and detail_obj.get("keyid") != keyid:
+                detail_obj["keyid"] = keyid
+                for image in detail_obj.get("images", []):
+                    image["url"] = f"/mep_payment/image/{quote(keyid, safe='')}/{quote(image['name'], safe='')}"
+            return detail_obj
 
         # 2. Ưu tiên kiểm tra nhanh file cache JSON trên Local Disk (0.5ms)
         cache_json_path = FINAL_REPORT_DIR / f"{safe_key}_detail.json"
@@ -710,8 +848,7 @@ async def get_task_detail(
             try:
                 with open(cache_json_path, "r", encoding="utf-8") as f:
                     cached_data = json.load(f)
-                    _check_and_sync_db(cached_data)
-                    return cached_data
+                    return _prepare_detail(cached_data)
             except Exception:
                 pass
 
@@ -724,8 +861,7 @@ async def get_task_detail(
                 if data_bytes:
                     try:
                         cached_data = json.loads(data_bytes.decode('utf-8'))
-                        _check_and_sync_db(cached_data)
-                        return cached_data
+                        return _prepare_detail(cached_data)
                     except Exception as e:
                         print(f"⚠️ [MinIO Cache] Lỗi đọc JSON cache cho KEYID={keyid}: {e}")
 
@@ -738,8 +874,7 @@ async def get_task_detail(
         detail = build_or_load_task_detail(
             keyid, FINAL_REPORT_DIR, PROJECT_STORAGE_DIR, fallback_info)
 
-        _check_and_sync_db(detail)
-        return detail
+        return _prepare_detail(detail)
     except Exception as e:
         print(f"❌ [FastAPI Error] get_task_detail: {e}")
         raise HTTPException(

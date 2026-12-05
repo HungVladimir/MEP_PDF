@@ -62,6 +62,10 @@ def cache_task_month(keyid: str, month: Optional[str]):
         _TASK_MONTH_CACHE[str(keyid).strip()] = str(month).strip()
 
 
+def clear_task_month(keyid: str):
+    _TASK_MONTH_CACHE.pop(str(keyid).strip(), None)
+
+
 def get_task_status(keyid: str) -> Optional[str]:
     """Lấy trạng thái STATUS hiện tại của task trong DB."""
     if not keyid:
@@ -115,7 +119,19 @@ def get_task_payment_month(keyid: str) -> Optional[str]:
         print(f"[Oracle DB Warning] get_task_payment_month: {e}")
         return None
 
-def get_task_report_link(keyid: str):
+def get_task_location(keyid: str):
+    conn = get_cur()
+    try:
+        rows = conn.execute(
+            sql="SELECT PAYMENT_MONTH, STATUS FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS WHERE KEYID = :KEYID",
+            params={"KEYID": keyid}, res=result_type.TUPLE,
+        )
+        return rows[0] if rows else (None, None)
+    finally:
+        conn.close()
+
+
+def get_task_report_link(keyid: str, completed_only=False):
     query = """
         SELECT T.RESULT_LINK, T.PAYMENT_MONTH,
             CASE WHEN EXISTS (
@@ -125,10 +141,14 @@ def get_task_report_link(keyid: str):
             ) THEN 0 ELSE 1 END
         FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS T
         WHERE T.KEYID = :KEYID
+          AND (:COMPLETED_ONLY = 0 OR T.STATUS = 'COMPLETED')
     """
     conn = get_cur()
     try:
-        rows = conn.execute(sql=query, params={"KEYID": keyid.strip()}, res=result_type.TUPLE)
+        rows = conn.execute(
+            sql=query, params={"KEYID": keyid.strip(), "COMPLETED_ONLY": int(completed_only)},
+            res=result_type.TUPLE
+        )
         return rows[0] if rows else (None, None, 0)
     finally:
         conn.close()
