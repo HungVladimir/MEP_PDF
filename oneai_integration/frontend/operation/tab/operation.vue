@@ -95,7 +95,7 @@
 
                 <el-button :size="buttonSize" class="btn-export" :loading="isDownloadingReports"
                     :disabled="hasDrafts" @click="handleDownloadReports">
-                    <i class="bi bi-box-arrow-in-down me-1"></i> Tải báo cáo theo bộ lọc
+                    <i class="bi bi-box-arrow-in-down me-1"></i> Download Reports
                 </el-button>
 
                 <!-- VẠCH NGĂN CÁCH NHẸ TRÁNH BẤM NHẦM NÚT XÓA -->
@@ -907,14 +907,15 @@ const startSmartPollingIfNeeded = () => {
                     processed = processed.filter(r => r.STATUS === 'COMPLETED' && Number(r.ERROR_COUNT) > 0)
                 }
 
-                tableData.value = processed.map(newRow => {
-                    const oldRow = tableData.value.find(r => r.KEYID === newRow.KEYID)
-                    return {
-                        ...newRow,
-                        isNew: false,
-                        isEditing: oldRow ? oldRow.isEditing : false
-                    }
-                })
+                const currentRows = tableData.value
+                const sameRows = processed.length === currentRows.length &&
+                    processed.every((row, index) => row.KEYID === currentRows[index].KEYID)
+                if (sameRows) {
+                    // Giữ lựa chọn checkbox khi chỉ cập nhật tiến độ của các dòng hiện tại.
+                    processed.forEach((row, index) => Object.assign(currentRows[index], row))
+                } else {
+                    tableData.value = processed.map(row => ({ ...row, isNew: false, isEditing: false }))
+                }
                 if (showDetailDialog.value && currentTask.value) {
                     const updatedCurrent = data.find(r => r.KEYID === currentTask.value.KEYID)
                     if (updatedCurrent) {
@@ -1431,24 +1432,24 @@ const handleDelete = async () => {
         return
     }
 
-    if (selectedRows.value.length === 0) {
+    const rowsToDelete = [...selectedRows.value]
+    if (rowsToDelete.length === 0) {
         ElMessage.warning("Vui lòng chọn ít nhất 1 dòng để xóa.")
         return
     }
 
+    const newRows = rowsToDelete.filter(r => r.isNew)
+    const dbKeys = rowsToDelete.filter(r => !r.isNew && r.KEYID).map(r => r.KEYID)
     try {
         await ElMessageBox.confirm(
-            `Bạn có chắc chắn muốn xóa ${selectedRows.value.length} dòng đã chọn?`,
+            `Bạn có chắc chắn muốn xóa ${rowsToDelete.length} dòng đã chọn?`,
             'Xác nhận xóa',
             { confirmButtonText: 'Xác nhận', cancelButtonText: 'Hủy', type: 'warning' }
         )
 
-        const newKeys = selectedRows.value.filter(r => r.isNew).map(r => r.KEYID)
-        const dbKeys = selectedRows.value.filter(r => !r.isNew && r.KEYID).map(r => r.KEYID)
-
-        if (newKeys.length > 0) {
-            tableData.value = tableData.value.filter(r => !selectedRows.value.includes(r))
-            total.value = Math.max(0, total.value - newKeys.length)
+        if (newRows.length > 0) {
+            tableData.value = tableData.value.filter(r => !newRows.includes(r))
+            total.value = Math.max(0, total.value - newRows.length)
         }
 
         if (dbKeys.length > 0) {
@@ -1457,6 +1458,7 @@ const handleDelete = async () => {
                 user_id: loginKnoxId.value || '',
                 roles: userRoles.value || []
             })
+            searchRevision++
             ElMessage.success(res.data?.message || `Đã xóa ${dbKeys.length} dòng thành công!`)
             await handleReload()
         } else {
