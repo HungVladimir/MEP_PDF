@@ -16,8 +16,11 @@ def safe_id(keyid: str) -> str:
 
 
 ADDITIONAL_PAYMENT_NOTE = re.compile(
-    r"^(Thừa item thanh toán|Thiếu item nhân công|Lệch khối lượng vật tư–nhân công)"
+    r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch khối lượng vật tư–nhân công)"
     r" BV ([^:]+): .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
+)
+MISSING_LABOR_NOTE = re.compile(
+    r"Thiếu item nhân công (của vật tư|theo BOQ) \(([^()]+)\)(?: : |\n)(.+)", re.DOTALL
 )
 
 
@@ -231,26 +234,40 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                     unit_val = ""
 
                 additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(note_val)
-                if additional:
-                    kind, drawing, vendor_qty = additional.groups()
-                    ai_qty = "0" if kind == "Thừa item thanh toán" else "—"
-                    if kind == "Lệch khối lượng vật tư–nhân công":
-                        amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", note_val)
-                        diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}" if amounts else kind
-                    else:
-                        diff = "Thừa mã" if kind == "Thừa item thanh toán" else "Thiếu mã"
-                    error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
-                    error_items.append({
-                        "id": len(error_items) + 1, "type": kind, "dwg": drawing,
-                        "code": code_val, "name": name_val, "unit": unit_val,
-                        "vendor_qty": vendor_qty, "ai_qty": ai_qty, "diff": diff,
-                        "cell": f"Row {idx + 2}", "msg": note_val,
-                    })
-                    if drawing != "Chung":
-                        additional_by_drawing.setdefault(drawing, []).append({
+                additional_notes = [(*additional.groups(), note_val)] if additional else []
+                missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
+                if missing_labor:
+                    wording, material, breakdown = missing_labor.groups()
+                    for entry in re.split(r"\s*\|\s*|\n", breakdown):
+                        drawing, separator, amount = entry.rpartition(" = ")
+                        if separator:
+                            if wording == "của vật tư":
+                                drawing = drawing.removeprefix("BV ")
+                            message = (f"Thiếu item nhân công BV {drawing}: {material} có phát sinh {amount}, "
+                                       f"thiếu dòng {code_val} theo BOQ (Ven:0)")
+                            additional_notes.append(("Thiếu item nhân công", drawing, "0", message))
+                if additional_notes:
+                    total_items += len(additional_notes) - 1
+                    for kind, drawing, vendor_qty, message in additional_notes:
+                        excess_material = kind in ("Thừa item vật tư", "Thừa item thanh toán")
+                        ai_qty = "0" if excess_material else "—"
+                        if kind == "Lệch khối lượng vật tư–nhân công":
+                            amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", message)
+                            diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}" if amounts else kind
+                        else:
+                            diff = "Thừa mã" if excess_material else "Thiếu mã"
+                        error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
+                        error_items.append({
+                            "id": len(error_items) + 1, "type": kind, "dwg": drawing,
                             "code": code_val, "name": name_val, "unit": unit_val,
-                            "vendor_qty": vendor_qty, "qty": ai_qty, "ok": False, "why": note_val,
+                            "vendor_qty": vendor_qty, "ai_qty": ai_qty, "diff": diff,
+                            "cell": f"Row {idx + 2}", "msg": message,
                         })
+                        if drawing != "Chung":
+                            additional_by_drawing.setdefault(drawing, []).append({
+                                "code": code_val, "name": name_val, "unit": unit_val,
+                                "vendor_qty": vendor_qty, "qty": ai_qty, "ok": False, "why": message,
+                            })
                     continue
 
                 # Nhận diện lỗi từ cột Note

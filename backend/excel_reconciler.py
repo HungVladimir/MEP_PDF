@@ -623,7 +623,10 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
                 continue
             val = str(cell.value or '')
             if '\n' in val:
-                max_lines = max(max_lines, len(val.split('\n')))
+                lines = len(val.split('\n'))
+                if val.startswith('Thiếu item nhân công của vật tư ('):
+                    lines += 2
+                max_lines = max(max_lines, lines)
             else:
                 col_letter = get_column_letter(col_idx)
                 w = ws.column_dimensions[col_letter].width or 10
@@ -633,7 +636,7 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
                     max_lines = max(max_lines, min(estimated, 3))
 
         if max_lines > 1:
-            ws.row_dimensions[row_idx].height = max(default_row_height, max_lines * 18)
+            ws.row_dimensions[row_idx].height = min(409, max(default_row_height, max_lines * 18))
         else:
             ws.row_dimensions[row_idx].height = default_row_height
 
@@ -643,7 +646,7 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
 # ==========================================
 
 
-def add_report_costs(ws):
+def add_report_costs(ws, border):
     columns = {cell.value: cell.column for cell in ws[1]}
     material_cost = columns["Remark"] + 1
     labor_cost = material_cost + 1
@@ -659,7 +662,9 @@ def add_report_costs(ws):
         total = f"=SUM({letter}3:{letter}{ws.max_row})" if ws.max_row >= 3 else "=0"
         ws.cell(2, column, total).font = Font(bold=True)
         for row in range(2, ws.max_row + 1):
-            ws.cell(row, column).number_format = '#,##0;-#,##0;"-"'
+            cell = ws.cell(row, column)
+            cell.border = border
+            cell.number_format = '#,##0;-#,##0;"-"'
 
     for row in range(3, ws.max_row + 1):
         price_m, price_l, qty, extra, remark = (
@@ -718,8 +723,8 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
         quantities = [(drawing, round(amount, 2)) for drawing, amount in paid_qty[code].items()
                       if round(amount, 2) != 0]
         for drawing, amount in quantities:
-            rows.append((code, drawing,
-                         f"Thừa item thanh toán BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
+            rows.append((code, [drawing],
+                         f"Thừa item vật tư BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
                          f"(AI:0 | Ven:{amount:g})"))
 
     pairs = df_ai.attrs.get("labor_pairs", set())
@@ -733,19 +738,23 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
         labor = next(iter(materials[material]))
         if len(labor_codes[labor]) != 1:
             continue
+        missing = {}
         for drawing in vendor_drawings:
             m_qty = round(vendor_material_qty.get(material, {}).get(drawing, 0), 2)
             l_qty = round(paid_qty.get(labor, {}).get(drawing, 0), 2)
             if labor not in vendor_codes:
                 expected = m_qty or round(pdf_vendor_qty.get(material, {}).get(drawing, 0), 2)
                 if expected:
-                    rows.append((labor, drawing,
-                                 f"Thiếu item nhân công BV {drawing}: {material} có phát sinh {expected:g}, "
-                                 f"thiếu dòng {labor} theo BOQ (Ven:0)"))
+                    missing[drawing] = expected
             elif material in vendor_codes and m_qty != l_qty:
-                rows.append((labor, drawing,
+                rows.append((labor, [drawing],
                              f"Lệch khối lượng vật tư–nhân công BV {drawing}: "
                              f"Vật tư {material} = {m_qty:g} | Nhân công {labor} = {l_qty:g} (Ven:{l_qty:g})"))
+        if missing:
+            amounts = [f"BV {drawing} = {qty:g}" for drawing, qty in missing.items()]
+            lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
+            note = f"Thiếu item nhân công của vật tư ({material}) : " + "\n".join(lines)
+            rows.append((labor, list(missing), note))
     return rows
 
 
@@ -875,11 +884,13 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
             df_ai, drawing_columns, dict_gatepass)
 
     extra_rows = []
-    for code, drawing, note in additional_payment_rows(df_ai, df_vendor, drawing_columns):
+    for code, affected_drawings, note in additional_payment_rows(df_ai, df_vendor, drawing_columns):
         row_num = len(df_ai) + len(extra_rows) + 2
         extra_rows.append({"No (STT)": row_num - 1, "SDAC Code": code, "Khối lượng tổng": "-", "Note": note})
-        if drawing in drawing_columns:
-            error_cells.append((row_num, df_ai.columns.get_loc(drawing) + 1))
+        affected_columns = [df_ai.columns.get_loc(drawing) + 1 for drawing in affected_drawings
+                            if drawing in drawing_columns]
+        if affected_columns:
+            error_cells.extend((row_num, column) for column in affected_columns)
         else:
             error_cells.append(f"ROW:{row_num}")
     if extra_rows:
@@ -968,7 +979,7 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
             note_col_idx = df_ai.columns.get_loc('Note') + 1 if 'Note' in df_ai.columns else len(df_ai.columns)
             ws1.cell(row=r_idx, column=note_col_idx).fill = red_fill
 
-    add_report_costs(ws1)
+    add_report_costs(ws1, thin_border)
     # Tự động căn chỉnh độ rộng cột và chiều cao hàng (Auto-fit chuẩn layout excel2)
     auto_fit_columns_and_rows(ws1)
 
