@@ -392,9 +392,11 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
                 str).str.strip().str.upper()
             labor_col = config.MASTER_COL_MAP["SDAC Code nhân công"]
             if labor_col in df_master.columns:
+                mapping = df_master[[master_key_col, labor_col]].dropna()
+                labor_codes = mapping[labor_col].astype(str).str.strip().str.upper()
                 labor_pairs = {
                     (material, labor)
-                    for material, labor in zip(df_master[master_key_col], df_master[labor_col].astype(str).str.strip().str.upper())
+                    for material, labor in zip(mapping[master_key_col], labor_codes)
                     if material.startswith("M") and labor.startswith("L")
                 }
             df_master = df_master.drop_duplicates(
