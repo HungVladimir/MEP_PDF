@@ -16,11 +16,17 @@ def safe_id(keyid: str) -> str:
 
 
 ADDITIONAL_PAYMENT_NOTE = re.compile(
-    r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch khối lượng vật tư–nhân công)"
+    r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch (?:KL|khối lượng) vật tư–nhân công)"
     r" BV ([^:]+): .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
 )
 MISSING_LABOR_NOTE = re.compile(
     r"Thiếu item nhân công (của vật tư|theo BOQ) \(([^()]+)\)(?: : |\n)(.+)", re.DOTALL
+)
+EXCESS_MATERIAL_NOTE = re.compile(
+    r"Thừa item vật tư \(không có trên PDF\)(?::\n| : |\n)(.+)", re.DOTALL
+)
+MISMATCH_ML_NOTE = re.compile(
+    r"Lệch M–L \(([^()]+)\):\n(.+)", re.DOTALL
 )
 
 
@@ -234,7 +240,13 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                     unit_val = ""
 
                 additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(note_val)
-                additional_notes = [(*additional.groups(), note_val)] if additional else []
+                if additional:
+                    kind, drawing, ven = additional.groups()
+                    if kind == "Lệch khối lượng vật tư–nhân công":
+                        kind = "Lệch KL vật tư–nhân công"
+                    additional_notes = [(kind, drawing, ven, note_val)]
+                else:
+                    additional_notes = []
                 missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
                 if missing_labor:
                     wording, material, breakdown = missing_labor.groups()
@@ -246,12 +258,34 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             message = (f"Thiếu item nhân công BV {drawing}: {material} có phát sinh {amount}, "
                                        f"thiếu dòng {code_val} theo BOQ (Ven:0)")
                             additional_notes.append(("Thiếu item nhân công", drawing, "0", message))
+                excess_material_multi = EXCESS_MATERIAL_NOTE.fullmatch(note_val)
+                if excess_material_multi:
+                    breakdown = excess_material_multi.group(1)
+                    for entry in re.split(r"\s*\|\s*|\n", breakdown):
+                        drawing, separator, amount = entry.rpartition(" = ")
+                        if separator:
+                            drawing = drawing.strip().removeprefix("BV ").strip()
+                            amount = amount.strip()
+                            message = (f"Thừa item vật tư BV {drawing}: {code_val} có trong Sheet 3, "
+                                       f"không có trên bản vẽ (AI:0 | Ven:{amount})")
+                            additional_notes.append(("Thừa item vật tư", drawing, amount, message))
+                mismatch_ml_multi = MISMATCH_ML_NOTE.fullmatch(note_val)
+                if mismatch_ml_multi:
+                    material, breakdown = mismatch_ml_multi.groups()
+                    for entry in breakdown.splitlines():
+                        entry = entry.strip()
+                        m_entry = re.fullmatch(r"BV\s+(.+?):\s*M=([^\s|]+)\s*\|\s*L=(\S+)", entry)
+                        if m_entry:
+                            drawing, m_qty_str, l_qty_str = m_entry.groups()
+                            message = (f"Lệch KL vật tư–nhân công BV {drawing}: "
+                                       f"Vật tư {material} = {m_qty_str} | Nhân công {code_val} = {l_qty_str} (Ven:{l_qty_str})")
+                            additional_notes.append(("Lệch KL vật tư–nhân công", drawing, l_qty_str, message))
                 if additional_notes:
                     total_items += len(additional_notes) - 1
                     for kind, drawing, vendor_qty, message in additional_notes:
                         excess_material = kind in ("Thừa item vật tư", "Thừa item thanh toán")
                         ai_qty = "0" if excess_material else "—"
-                        if kind == "Lệch khối lượng vật tư–nhân công":
+                        if kind == "Lệch KL vật tư–nhân công":
                             amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", message)
                             diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}" if amounts else kind
                         else:
@@ -443,8 +477,11 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                         "items": dwg_rows
                     })
 
-        # 2. PHÂN TÍCH SHEET 2: ĐỐI SOÁT GATE PASS (NẾU CÓ)
-        target_s2 = next((s for s in sheet_names if "gate pass" in s.lower() or "gatepass" in s.lower()), None)
+        # 2. PHÂN TÍCH SHEET 2: ĐỐI SOÁT BBGN (Tương thích cả tên cũ Gate Pass)
+        target_s2 = next(
+            (s for s in sheet_names if any(k in s.lower() for k in ("bbgn", "gate pass", "gatepass"))),
+            None
+        )
         if target_s2:
             df_s2 = xl.parse(target_s2)
             total_items += len(df_s2)
@@ -462,7 +499,7 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
             col_spec = find_s2_col(['specification', 'quy cách', 'quy cach'])
             col_unit = find_s2_col(['unit', 'đvt', 'dvt', 'đơn vị'])
             col_req = find_s2_col(['cần mang', 'can mang', 'bản vẽ', 'ban ve', 'yêu cầu', 'tổng kl'])
-            col_actual = find_s2_col(['thực tế', 'thuc te', 'gate pass', 'gatepass', 'thực mang'])
+            col_actual = find_s2_col(['bbgn', 'thực tế', 'thuc te', 'gate pass', 'gatepass', 'thực mang'])
             col_diff = find_s2_col(['chênh lệch', 'chenh lech', 'thiếu', 'thieu', 'diff'])
 
             if col_diff:
@@ -474,18 +511,18 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             c_code = str(row.get(col_code, f"GP-{idx+1}")).strip() if col_code else f"GP-{idx+1}"
                             desc_val = str(row.get(col_desc, '')).strip() if col_desc else ''
                             spec_val = str(row.get(col_spec, '')).strip() if col_spec else ''
-                            full_name = f"{desc_val} ({spec_val})" if desc_val and spec_val else (desc_val or spec_val or "Vật tư đối soát Gate Pass")
+                            full_name = f"{desc_val} ({spec_val})" if desc_val and spec_val else (desc_val or spec_val or "Vật tư đối soát BBGN")
                             unit_val = str(row.get(col_unit, '')).strip() if col_unit else ''
 
                             req_qty = row.get(col_req, '—') if col_req else '—'
                             actual_qty = row.get(col_actual, '—') if col_actual else '—'
 
-                            err_t = "Gate Pass mang thiếu vật tư"
+                            err_t = "BBGN mang thiếu vật tư"
                             error_type_counts[err_t] = error_type_counts.get(err_t, 0) + 1
                             error_items.append({
                                 "id": len(error_items) + 1,
                                 "type": err_t,
-                                "dwg": "Cổng bảo vệ (Gate Pass)",
+                                "dwg": "BBGN",
                                 "code": c_code,
                                 "name": full_name,
                                 "unit": unit_val,

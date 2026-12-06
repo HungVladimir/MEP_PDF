@@ -274,7 +274,7 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
 
     debug_show_all(debug_images)
 
-    label_mode = "Gate Pass PDF" if is_gate_pass else "Case 2 (Native CAD)"
+    label_mode = "BBGN PDF" if is_gate_pass else "Case 2 (Native CAD)"
     print(
         f"   ✅ Kích hoạt {label_mode}: Bắt thành công {len(extracted_tables)} Bảng!")
     return extracted_tables
@@ -307,7 +307,7 @@ def get_table_image_from_page(doc, page, force_mode=None):
     print("   🔍 Đang quét Radar phân tích cấu trúc PDF...")
 
     if is_gate_pass_page(page, force_mode):
-        print("   🏷️ Phát hiện form 'Thông tin vật tư mang vào' (Gate Pass) -> Chuyển thẳng sang Magic Crop!")
+        print("   🏷️ Phát hiện form 'Thông tin vật tư mang vào' (BBGN) -> Chuyển thẳng sang Magic Crop!")
         imgs_gp = extract_table_native_cad(doc, page, is_gate_pass=True)
         if imgs_gp:
             return imgs_gp, "gate_pass"
@@ -744,7 +744,7 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                 out_path = os.path.join(dir_csv_gatepass, out_name)
                 final_df.to_csv(out_path, index=False, encoding='utf-8-sig')
                 print(
-                    f"🎉 [Gate Pass] Bóc tách thành công -> Lưu CSV: '{out_name}'")
+                    f"🎉 [BBGN] Bóc tách thành công -> Lưu CSV: '{out_name}'")
             else:
                 if not drawing_no:
                     drawing_no = f"{base_name}_p{page_num+1}"

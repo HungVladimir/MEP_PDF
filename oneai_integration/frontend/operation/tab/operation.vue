@@ -94,8 +94,15 @@
                 </el-button>
 
                 <el-button :size="buttonSize" class="btn-export" :loading="isDownloadingReports"
-                    :disabled="hasDrafts" @click="handleDownloadReports">
-                    <i class="bi bi-box-arrow-in-down me-1"></i> Download Reports
+                    :disabled="hasDrafts || (selectedRows.length > 0 && selectedCompletedKeyids.length === 0)"
+                    :title="selectedRows.length > 0
+                        ? (selectedCompletedKeyids.length > 0
+                            ? `Tải file .zip gồm ${selectedCompletedKeyids.length} báo cáo COMPLETED đã chọn`
+                            : 'Các dòng đang chọn chưa có báo cáo hoàn tất (COMPLETED)')
+                        : 'Tải file .zip toàn bộ báo cáo COMPLETED theo bộ lọc hiện tại'"
+                    @click="handleDownloadReports">
+                    <i class="bi bi-box-arrow-in-down me-1"></i>
+                    {{ selectedRows.length > 0 ? `Download Selected (${selectedCompletedKeyids.length})` : 'Download Reports' }}
                 </el-button>
 
                 <!-- VẠCH NGĂN CÁCH NHẸ TRÁNH BẤM NHẦM NÚT XÓA -->
@@ -601,7 +608,7 @@ const getFastApiBaseUrl = () => {
 }
 const FASTAPI_BASE_URL = getFastApiBaseUrl()
 const buttonSize = ref('default')
-const MAX_UPLOAD_SIZE_MB = 50 // Giới hạn file Excel upload tối đa 50MB
+const MAX_UPLOAD_SIZE_MB = 100 // Giới hạn file Excel upload tối đa 100MB
 
 // ====================================================================
 // THÔNG TIN TÀI KHOẢN ĐĂNG NHẬP ONEAI (THEO CHUẨN authStore / knoxId)
@@ -1519,42 +1526,68 @@ const handleDownloadFile = async (row) => {
     }
 }
 
+const isDownloadableReportRow = (row) => Boolean(row && !row.isNew && row.STATUS === 'COMPLETED' && row.RESULT_LINK && row.KEYID)
+
+const selectedCompletedKeyids = computed(() => {
+    const ids = new Set()
+    for (const row of selectedRows.value) {
+        if (isDownloadableReportRow(row)) ids.add(row.KEYID)
+    }
+    return [...ids]
+})
+
+const collectFilteredCompletedKeyids = async () => {
+    const filters = [selectedStatus.value || 'ALL', selectedMonth.value || 'ALL', appliedSearchKeyword]
+    const batchPageSize = 100
+    const count = await get_total_row(...filters)
+    const pageCount = Math.ceil(Number(count?.[0]?.TOTAL || 0) / batchPageSize)
+    const keyids = new Set()
+    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+        const rows = await get_data_page(pageNumber, batchPageSize, ...filters)
+        for (const row of rows || []) {
+            if (!isDownloadableReportRow(row)) continue
+            const errorCount = Number(row.ERROR_COUNT || 0)
+            if (filters[0] === 'OK' && errorCount !== 0) continue
+            if (filters[0] === 'ERR' && errorCount <= 0) continue
+            keyids.add(row.KEYID)
+        }
+    }
+    return [...keyids]
+}
+
 const isDownloadingReports = ref(false)
 const handleDownloadReports = async () => {
     if (isDownloadingReports.value || hasDrafts.value) return
-    const filters = [selectedStatus.value || 'ALL', selectedMonth.value || 'ALL', appliedSearchKeyword]
-    const batchPageSize = 100
+    const selectionMode = selectedRows.value.length > 0
+    if (selectionMode && selectedCompletedKeyids.value.length === 0) {
+        ElMessage.warning('Các dòng đang chọn chưa có báo cáo hoàn tất (COMPLETED).')
+        return
+    }
+
     isDownloadingReports.value = true
     try {
-        const count = await get_total_row(...filters)
-        const pageCount = Math.ceil(Number(count?.[0]?.TOTAL || 0) / batchPageSize)
-        const keyids = new Set()
-        for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
-            const rows = await get_data_page(pageNumber, batchPageSize, ...filters)
-            for (const row of rows || []) {
-                if (row.STATUS !== 'COMPLETED' || !row.RESULT_LINK || !row.KEYID) continue
-                const errorCount = Number(row.ERROR_COUNT || 0)
-                if (filters[0] === 'OK' && errorCount !== 0) continue
-                if (filters[0] === 'ERR' && errorCount <= 0) continue
-                keyids.add(row.KEYID)
-            }
-        }
-        if (!keyids.size) {
-            ElMessage.warning('Không có báo cáo hoàn tất theo bộ lọc hiện tại.')
+        const keyids = selectionMode ? selectedCompletedKeyids.value : await collectFilteredCompletedKeyids()
+        if (!keyids.length) {
+            ElMessage.warning(selectionMode
+                ? 'Không có báo cáo hoàn tất trong các dòng đã chọn.'
+                : 'Không có báo cáo hoàn tất theo bộ lọc hiện tại.')
             return
         }
 
         const res = await axios.post(`${FASTAPI_BASE_URL}/mep_payment/reports/batch`,
-            { keyids: [...keyids] }, { responseType: 'blob' })
+            { keyids }, { responseType: 'blob' })
         saveReportBlob(res.data, 'Bao_cao_MEP.zip')
         const skipped = Number(res.headers['x-skipped-reports'] || 0)
+        const targetLabel = selectionMode ? ' đã chọn' : ''
         if (skipped) {
-            ElMessage.warning(`Đã tải ${keyids.size - skipped} báo cáo. ${skipped} hồ sơ không có file tải được.`)
+            ElMessage.warning(`Đã tải ${keyids.length - skipped} báo cáo${targetLabel}. ${skipped} hồ sơ không có file tải được.`)
         } else {
-            ElMessage.success(`Đã tải ${keyids.size} báo cáo.`)
+            ElMessage.success(`Đã tải ${keyids.length} báo cáo${targetLabel}.`)
         }
     } catch (err) {
-        ElMessage.error(await reportDownloadError(err, 'Không thể tải báo cáo theo bộ lọc.'))
+        ElMessage.error(await reportDownloadError(err, selectionMode
+            ? 'Không thể tải các báo cáo đã chọn.'
+            : 'Không thể tải báo cáo theo bộ lọc.'))
     } finally {
         isDownloadingReports.value = false
     }

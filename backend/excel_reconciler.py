@@ -158,11 +158,11 @@ def aggregate_gate_pass_data(gatepass_csv_dir):
             f).upper().startswith("GATEPASS_")]
 
     if not all_files:
-        print("ℹ️ Chưa có file CSV Gate Pass nào để đối soát Vòng 2.")
+        print("ℹ️ Chưa có file CSV BBGN nào để đối soát Vòng 2.")
         return {}
 
     print(
-        f"📦 Đang gom nhóm dữ liệu từ {len(all_files)} trang Gate Pass CSV...")
+        f"📦 Đang gom nhóm dữ liệu từ {len(all_files)} trang BBGN CSV...")
     df_list = []
     for f in all_files:
         try:
@@ -174,7 +174,7 @@ def aggregate_gate_pass_data(gatepass_csv_dir):
                     df['QTY'], errors='coerce').fillna(0.0)
                 df_list.append(df[['SDAC_CODE', 'QTY']])
         except Exception as e:
-            print(f"   ⚠️ Lỗi đọc file Gate Pass {f}: {e}")
+            print(f"   ⚠️ Lỗi đọc file BBGN {f}: {e}")
 
     if not df_list:
         return {}
@@ -523,7 +523,7 @@ def build_gate_pass_reconciliation_df(df_ai, drawing_columns, dict_gatepass):
         # Đánh giá theo đúng quy tắc: ven_req <= gp_actual là ĐÚNG, ven_req > gp_actual là SAI (Tô đỏ)
         if ven_req > gp_actual:
             missing_qty = round(ven_req - gp_actual, 2)
-            status = f"SAI LỆCH: Mang vào thiếu {missing_qty} (Cần: {ven_req} | GatePass: {gp_actual})"
+            status = f"SAI LỆCH: Mang vào thiếu {missing_qty} (Cần: {ven_req} | BBGN: {gp_actual})"
             gp_error_row_indices.append(idx + 1)  # +1 vì dòng 1 là Header
         else:
             if ven_req == 0 and sdv_q > 0:
@@ -544,8 +544,8 @@ def build_gate_pass_reconciliation_df(df_ai, drawing_columns, dict_gatepass):
             "Tổng KL Bản Vẽ": total_bv,
             "KL Vật Tư SDV": sdv_q,
             "KL Vendor Cần Mang Vào (Trừ SDV)": ven_req,
-            "KL Thực Tế Gate Pass": gp_actual,
-            "Chênh Lệch (Gate Pass - Cần Mang)": diff,
+            "KL Thực Tế BBGN": gp_actual,
+            "Chênh Lệch (BBGN - Cần Mang)": diff,
             "Kết Luận Đối Soát": status
         })
 
@@ -579,6 +579,8 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
         "tổng kl bản vẽ": 16,
         "kl vật tư sdv": 15,
         "kl vendor cần mang vào (trừ sdv)": 22,
+        "kl thực tế bbgn": 18,
+        "chênh lệch (bbgn - cần mang)": 20,
         "kl thực tế gate pass": 18,
         "chênh lệch (gate pass - cần mang)": 20,
         "phụ trội": 10,
@@ -621,15 +623,16 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
             cell = ws.cell(row=row_idx, column=col_idx)
             if cell.data_type == 'f':
                 continue
+            col_letter = get_column_letter(col_idx)
+            w = ws.column_dimensions[col_letter].width or 10
             val = str(cell.value or '')
             if '\n' in val:
-                lines = len(val.split('\n'))
-                if val.startswith('Thiếu item nhân công của vật tư ('):
-                    lines += 2
+                lines = sum(
+                    max(1, math.ceil(len(part) / max(1, w * 0.9)))
+                    for part in val.split('\n')
+                )
                 max_lines = max(max_lines, lines)
             else:
-                col_letter = get_column_letter(col_idx)
-                w = ws.column_dimensions[col_letter].width or 10
                 # Nếu chuỗi dài gấp rưỡi độ rộng cột (thường là Note hoặc Spec rất dài)
                 if len(val) > w * 1.4 and col_idx not in [1, 2, 3]:
                     estimated = max(1, int(len(val) / w) + 1)
@@ -722,10 +725,16 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             continue
         quantities = [(drawing, round(amount, 2)) for drawing, amount in paid_qty[code].items()
                       if round(amount, 2) != 0]
-        for drawing, amount in quantities:
+        if len(quantities) == 1:
+            drawing, amount = quantities[0]
             rows.append((code, [drawing],
                          f"Thừa item vật tư BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
                          f"(AI:0 | Ven:{amount:g})"))
+        elif quantities:
+            amounts = [f"BV {drawing} = {amount:g}" for drawing, amount in quantities]
+            lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
+            note = "Thừa item vật tư (không có trên PDF):\n" + "\n".join(lines)
+            rows.append((code, [drawing for drawing, _ in quantities], note))
 
     pairs = df_ai.attrs.get("labor_pairs", set())
     materials, labor_codes = {}, {}
@@ -739,6 +748,7 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
         if len(labor_codes[labor]) != 1:
             continue
         missing = {}
+        mismatches = []
         for drawing in vendor_drawings:
             m_qty = round(vendor_material_qty.get(material, {}).get(drawing, 0), 2)
             l_qty = round(paid_qty.get(labor, {}).get(drawing, 0), 2)
@@ -747,9 +757,16 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
                 if expected:
                     missing[drawing] = expected
             elif material in vendor_codes and m_qty != l_qty:
-                rows.append((labor, [drawing],
-                             f"Lệch khối lượng vật tư–nhân công BV {drawing}: "
-                             f"Vật tư {material} = {m_qty:g} | Nhân công {labor} = {l_qty:g} (Ven:{l_qty:g})"))
+                mismatches.append((drawing, m_qty, l_qty))
+        if len(mismatches) == 1:
+            drawing, m_qty, l_qty = mismatches[0]
+            rows.append((labor, [drawing],
+                         f"Lệch KL vật tư–nhân công BV {drawing}: "
+                         f"Vật tư {material} = {m_qty:g} | Nhân công {labor} = {l_qty:g} (Ven:{l_qty:g})"))
+        elif mismatches:
+            lines = [f"BV {drawing}: M={m_qty:g} | L={l_qty:g}" for drawing, m_qty, l_qty in mismatches]
+            note = f"Lệch M–L ({material}):\n" + "\n".join(lines)
+            rows.append((labor, [drawing for drawing, _, _ in mismatches], note))
         if missing:
             amounts = [f"BV {drawing} = {qty:g}" for drawing, qty in missing.items()]
             lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
@@ -879,7 +896,7 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
     gp_error_rows = []
     if dict_gatepass is not None:
         print(
-            "🔍 [Vòng 2] Đang tính toán khối lượng chuẩn (Trừ SDV) và đối soát với Gate Pass...")
+            "🔍 [Vòng 2] Đang tính toán khối lượng chuẩn (Trừ SDV) và đối soát với BBGN...")
         df_gp_report, gp_error_rows = build_gate_pass_reconciliation_df(
             df_ai, drawing_columns, dict_gatepass)
 
@@ -901,7 +918,7 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
         df_ai.to_excel(writer, sheet_name="1. Đối Soát Bản Vẽ", index=False)
         if df_gp_report is not None and not df_gp_report.empty:
             df_gp_report.to_excel(
-                writer, sheet_name="2. Đối Soát Gate Pass", index=False)
+                writer, sheet_name="2. Đối Soát BBGN", index=False)
 
     print("🎨 Đang trang trí (Center, Borders, tô màu Group Code & Highlight lỗi 2 Sheet)...")
     wb = load_workbook(output_excel_path)
@@ -983,9 +1000,9 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
     # Tự động căn chỉnh độ rộng cột và chiều cao hàng (Auto-fit chuẩn layout excel2)
     auto_fit_columns_and_rows(ws1)
 
-    # --- TRANG TRÍ SHEET 2: ĐỐI SOÁT GATE PASS ---
-    if "2. Đối Soát Gate Pass" in wb.sheetnames and df_gp_report is not None:
-        ws2 = wb["2. Đối Soát Gate Pass"]
+    # --- TRANG TRÍ SHEET 2: ĐỐI SOÁT BBGN ---
+    if "2. Đối Soát BBGN" in wb.sheetnames and df_gp_report is not None:
+        ws2 = wb["2. Đối Soát BBGN"]
         gp_float_cols = [6, 7, 8, 9, 10]  # Các cột Khối lượng trên Sheet 2
 
         for row_idx in range(1, len(df_gp_report) + 2):

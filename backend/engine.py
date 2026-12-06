@@ -269,7 +269,7 @@ def run_mep_pipeline(
 
         if not pdf_drawings and not pdf_gatepasses:
             raise FileNotFoundError(
-                "❌ Không tìm thấy file PDF Bản vẽ hay Gate Pass nào để xử lý!")
+                "❌ Không tìm thấy file PDF Bản vẽ hay BBGN nào để xử lý!")
 
         first_pdf_name = "MEP_Report"
         if pdf_drawings:
@@ -298,16 +298,16 @@ def run_mep_pipeline(
                     pdf_path, force_mode="drawing", out_drawing_dir=csv_drawing_dir,
                     out_img_dir=evidence_dir, page_progress=page_progress)
 
-        # 1B. Xử lý Gate Pass (Biên bản vật tư mang vào)
+        # 1B. Xử lý BBGN (Biên bản vật tư mang vào)
         existing_csv_gp = glob.glob(os.path.join(csv_gatepass_dir, "*.csv"))
         if skip_existing and len(existing_csv_gp) > 0:
             update_status(
-                f"-> ⚡ Đã có {len(existing_csv_gp)} CSV Gate Pass. Bỏ qua gọi AI...", 0.40)
+                f"-> ⚡ Đã có {len(existing_csv_gp)} CSV BBGN. Bỏ qua gọi AI...", 0.40)
         else:
             for i, pdf_path in enumerate(pdf_gatepasses):
                 progress = 0.30 + (i / max(1, len(pdf_gatepasses))) * 0.15
                 update_status(
-                    f"Đang bóc tách Gate Pass ({i+1}/{len(pdf_gatepasses)}): {os.path.basename(pdf_path)}", progress)
+                    f"Đang bóc tách BBGN ({i+1}/{len(pdf_gatepasses)}): {os.path.basename(pdf_path)}", progress)
                 pdf_extractor.process_single_pdf(
                     pdf_path, force_mode="gate_pass", out_gatepass_dir=csv_gatepass_dir, out_img_dir=evidence_dir)
 

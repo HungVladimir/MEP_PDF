@@ -100,7 +100,7 @@ SHEET_KEYWORDS_GATEPASS = ['bbgn', 'gate', 'mang vào', 'biên bản']
 # ==========================================
 # 6. CẤU HÌNH VẬN HÀNH PIPELINE & GIỚI HẠN UPLOAD
 # ==========================================
-MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", 50))
+MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", 100))
 
 # ==========================================
 # 7. CẤU HÌNH PHÂN QUYỀN HỆ THỐNG (AUTHORIZATION)

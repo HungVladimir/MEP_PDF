@@ -334,10 +334,15 @@
   transition: var(--mep-transition);
 }
 
-.btn-export:hover {
+.btn-export:hover:not(:disabled) {
   background-color: var(--mep-bg-card-hover);
   border-color: var(--mep-border-hover);
   color: var(--mep-border-hover);
+}
+
+.btn-export:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Nút Delete: Cảnh báo đỏ ở cuối hàng */
