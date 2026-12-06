@@ -393,7 +393,7 @@ def clean_ai_dataframe(df):
     return df_clean
 
 
-def call_ai_vision(task_data):
+def call_ai_vision(task_data, *, file_name=None, page_number=None):
     task_type = task_data["type"]
     case_type = task_data.get("case_type", "case1")
     img = task_data["img"]
@@ -458,6 +458,8 @@ def call_ai_vision(task_data):
                "Authorization": f"Bearer {config.API_KEY}"}
 
     for attempt in range(config.MAX_RETRIES):
+        started_at = time.perf_counter()
+        outcome = "error"
         try:
             response = requests.post(
                 config.API_URL, headers=headers, json=payload, timeout=120, proxies={"http": None, "https": None}
@@ -467,6 +469,7 @@ def call_ai_vision(task_data):
                 "```json", "").replace("```", "").strip()
 
             if task_type == "drawing_no":
+                outcome = "ok" if result_text else "empty"
                 return {"type": "drawing_no", "data": result_text}
 
             start_idx = min([i for i in [result_text.find(
@@ -507,13 +510,21 @@ def call_ai_vision(task_data):
 
                 df = clean_ai_dataframe(df)
 
+            outcome = "empty" if df.empty else "ok"
             return {"type": "table", "data": df}
 
-        except (json.JSONDecodeError, requests.exceptions.RequestException) as e:
-            if attempt < config.MAX_RETRIES - 1:
-                time.sleep(2)
-                continue
-            return {"type": task_type, "data": "" if task_type == "drawing_no" else pd.DataFrame()}
+        except (json.JSONDecodeError, requests.exceptions.RequestException) as error:
+            outcome = type(error).__name__
+            status_code = getattr(getattr(error, "response", None), "status_code", None)
+            if status_code is not None:
+                outcome = f"{outcome}({status_code})"
+        finally:
+            elapsed = time.perf_counter() - started_at
+            print(f"[AI Vision] file={file_name!r} trang={page_number} tac_vu={label!r} "
+                  f"lan={attempt + 1}/{config.MAX_RETRIES} thoi_gian={elapsed:.2f}s ket_qua={outcome}\n", end="")
+
+        if attempt < config.MAX_RETRIES - 1:
+            time.sleep(2)
     return {"type": task_type, "data": "" if task_type == "drawing_no" else pd.DataFrame()}
 
 
@@ -700,8 +711,10 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
             print(
                 f"-> 🚀 Bắn Đa luồng ({len(tasks)} nhiệm vụ) lên AI Server...")
             with concurrent.futures.ThreadPoolExecutor(max_workers=config.MAX_AI_WORKERS) as executor:
-                future_to_task = {executor.submit(
-                    call_ai_vision, task): task for task in tasks}
+                future_to_task = {
+                    executor.submit(call_ai_vision, task, file_name=file_name, page_number=page_num + 1): task
+                    for task in tasks
+                }
                 for future in concurrent.futures.as_completed(future_to_task):
                     task_info = future_to_task[future]
                     try:
