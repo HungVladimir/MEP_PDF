@@ -221,16 +221,6 @@
                     </template>
                 </el-table-column>
 
-                <el-table-column label="TÀI LIỆU ĐÍNH KÈM" width="142" align="center">
-                    <template #default="{ row }">
-                        <el-button v-if="canDownloadInput(row)" type="text" size="small" class="download-btn"
-                            :loading="downloadingInputs.has(row.KEYID)" @click="handleDownloadInput(row)">
-                            Tải tài liệu gốc
-                        </el-button>
-                        <span v-else class="text-muted">—</span>
-                    </template>
-                </el-table-column>
-
                 <!-- CỘT: KẾT QUẢ KIỂM TRA (CLICK VÀO BADGE ĐỂ MỞ MODAL SOI CHI TIẾT) -->
                 <el-table-column label="KẾT QUẢ KIỂM TRA" width="134" align="center">
                     <template #default="{ row }">
@@ -241,7 +231,7 @@
                                 {{ Number(row.ERROR_COUNT) === 0 ? '✅ Khớp 100%' : `❌ Lệch ${row.ERROR_COUNT} lỗi` }}
                             </el-tag>
                         </div>
-                        <div v-else-if="row.STATUS === 'RUNNING'" style="color: #E6A23C; font-size: 11px;">
+                        <div v-else-if="row.STATUS === 'RUNNING'" class="text-warning processing-label">
                             <i class="el-icon-loading"></i> Đang đối soát...
                         </div>
                         <div v-else-if="row.STATUS === 'CANCEL'">
@@ -249,7 +239,7 @@
                                 ❌ Lỗi xử lý
                             </el-tag>
                         </div>
-                        <span v-else style="color: #909399;">-</span>
+                        <span v-else class="text-muted">-</span>
                     </template>
                 </el-table-column>
 
@@ -272,7 +262,16 @@
                             </el-button>
                         </div>
                         <span v-else-if="row.REASON" class="text-reason">{{ row.REASON }}</span>
-                        <span v-else style="color: #909399;">-</span>
+                        <span v-else class="text-muted">-</span>
+                    </template>
+                </el-table-column>
+                <el-table-column label="TÀI LIỆU ĐÍNH KÈM" width="142" align="center" :fixed="fixedRight">
+                    <template #default="{ row }">
+                        <el-button v-if="canDownloadInput(row)" type="text" size="small" class="download-btn"
+                            :loading="downloadingInputs.has(row.KEYID)" @click="handleDownloadInput(row)">
+                            Tải tài liệu gốc
+                        </el-button>
+                        <span v-else class="text-muted">—</span>
                     </template>
                 </el-table-column>
                 <el-table-column label="UPLOAD" width="108" align="center" :fixed="fixedRight">
@@ -304,12 +303,13 @@
 
         <!-- 6. DIALOG CHI TIẾT ĐỐI SOÁT (XEM LỖI, BẢN VẼ, SOI ẢNH, LOG VÀ DUYỆT -->
         <el-dialog v-model="showDetailDialog" :title="`📋 Chi Tiết Đối Soát Hồ Sơ: ${currentTask?.KEYID || ''}`"
-            width="85%" top="4vh" :before-close="handleCloseDetailDialog" destroy-on-close
+            width="min(1480px, calc(100% - 24px))" top="clamp(8px, 2vh, 20px)"
+            :before-close="handleCloseDetailDialog" destroy-on-close
             :custom-class="isDarkMode ? 'mep-detail-dialog theme-dark' : 'mep-detail-dialog theme-light'"
             :class="isDarkMode ? 'mep-detail-dialog theme-dark' : 'mep-detail-dialog theme-light'">
             <div v-if="detailLoading" class="detail-loading-box">
-                <i class="bi bi-arrow-repeat mep-spin-icon"
-                    style="font-size: 36px; color: #409EFF; display: inline-block;"></i>
+                <i class="bi bi-arrow-repeat mep-spin-icon text-primary"
+                    style="font-size: 36px; display: inline-block;"></i>
                 <p class="loading-desc">Đang tải và đồng bộ kết quả đối soát AI...</p>
             </div>
 
@@ -397,10 +397,10 @@
                             <p class="text-muted">Tất cả số lượng vật tư giữa Dự toán nhà thầu và Bản vẽ thiết kế bóc
                                 tách khớp 100%.</p>
                         </div>
-                        <el-table v-else :data="currentDetail.errors" border size="small" height="340"
-                            style="width: 100%">
-                            <el-table-column prop="id" label="#" width="50" align="center" />
-                            <el-table-column prop="type" label="Phân loại lỗi" width="165">
+                        <el-table v-else :data="currentDetail.errors" border size="small"
+                            max-height="clamp(260px, 48vh, 510px)" style="width: 100%">
+                            <el-table-column prop="id" label="#" width="42" align="center" />
+                            <el-table-column prop="type" label="Phân loại lỗi" min-width="164">
                                 <template #default="{ row }">
                                     <el-tag v-if="row.type.includes('Phụ trội')" type="warning" size="mini">{{ row.type
                                         }}</el-tag>
@@ -412,15 +412,15 @@
                                     <el-tag v-else type="danger" size="mini">{{ row.type }}</el-tag>
                                 </template>
                             </el-table-column>
-                            <el-table-column prop="dwg" label="Bản vẽ" width="130" align="center" />
-                            <el-table-column prop="code" label="Mã SDAC" width="140" align="center">
+                            <el-table-column prop="dwg" label="Bản vẽ" width="96" align="center" show-overflow-tooltip />
+                            <el-table-column prop="code" label="Mã SDAC" width="128" align="center">
                                 <template #default="{ row }"><b class="font-mono">{{ row.code }}</b></template>
                             </el-table-column>
-                            <el-table-column prop="name" label="Tên vật tư" min-width="180" show-overflow-tooltip />
-                            <el-table-column prop="unit" label="ĐVT" width="65" align="center" />
-                            <el-table-column prop="vendor_qty" label="KL thanh toán" width="115" align="center" />
-                            <el-table-column prop="ai_qty" label="SL Bản vẽ (AI)" width="125" align="center" />
-                            <el-table-column prop="diff" label="Chênh lệch" width="165" align="center">
+                            <el-table-column prop="name" label="Tên vật tư" min-width="142" show-overflow-tooltip />
+                            <el-table-column prop="unit" label="ĐVT" width="56" align="center" />
+                            <el-table-column prop="vendor_qty" label="KL thanh toán" width="102" align="center" />
+                            <el-table-column prop="ai_qty" label="SL Bản vẽ (AI)" width="102" align="center" />
+                            <el-table-column prop="diff" label="Chênh lệch" min-width="132" align="center">
                                 <template #default="{ row }">
                                     <el-tag v-if="String(row.diff).includes('Thiếu')" type="danger" size="mini"
                                         effect="dark" style="font-weight: 700; border-radius: 4px;">
@@ -455,8 +455,8 @@
                                     <span v-else class="text-danger font-bold">{{ row.diff }}</span>
                                 </template>
                             </el-table-column>
-                            <el-table-column prop="msg" label="Chi tiết đối chiếu" min-width="220"
-                                show-overflow-tooltip />
+                            <el-table-column prop="msg" label="Chi tiết đối chiếu" min-width="250"
+                                class-name="detail-note-cell" />
                         </el-table>
                     </el-tab-pane>
 
@@ -485,21 +485,22 @@
                                         <el-tag v-else type="success" size="mini" class="ms-2">Khớp 100%</el-tag>
                                     </div>
                                 </template>
-                                <el-table :data="g.rows || g.items || []" border size="mini" height="220"
-                                    style="width: 100%">
-                                    <el-table-column prop="code" label="Mã vật tư" width="140" align="center">
+                                <el-table :data="g.rows || g.items || []" border size="small"
+                                    max-height="clamp(190px, 37vh, 360px)" style="width: 100%">
+                                    <el-table-column prop="code" label="Mã vật tư" width="128" align="center">
                                         <template #default="{ row }"><b class="font-mono">{{ row.code }}</b></template>
                                     </el-table-column>
-                                    <el-table-column prop="name" label="Tên vật tư" min-width="180"
+                                    <el-table-column prop="name" label="Tên vật tư" min-width="145"
                                         show-overflow-tooltip />
-                                    <el-table-column prop="unit" label="ĐVT" width="65" align="center" />
-                                    <el-table-column prop="vendor_qty" label="KL thanh toán" width="115"
+                                    <el-table-column prop="unit" label="ĐVT" width="56" align="center" />
+                                    <el-table-column prop="vendor_qty" label="KL thanh toán" width="104"
                                         align="center" />
-                                    <el-table-column prop="qty" label="SL Bản vẽ này" width="120" align="center">
+                                    <el-table-column prop="qty" label="SL Bản vẽ này" width="104" align="center">
                                         <template #default="{ row }"><b class="text-primary">{{ row.qty
                                                 }}</b></template>
                                     </el-table-column>
-                                    <el-table-column prop="why" label="Kết quả đối chiếu" width="180" align="center">
+                                    <el-table-column prop="why" label="Kết quả đối chiếu" min-width="200"
+                                        class-name="detail-note-cell">
                                         <template #default="{ row }">
                                             <span :class="row.ok ? 'text-success' : 'text-danger'">{{ row.why }}</span>
                                         </template>
@@ -546,10 +547,16 @@
                         </div>
                     </el-tab-pane>
                 </el-tabs>
+            </div>
 
-                <!-- KHỐI THAO TÁC HỒ SƠ (ĐÃ LƯỢC BỎ KHỐI PHÊ DUYỆT THEO GÓP Ý MỤC 5) -->
-                <div class="detail-review-card" style="padding: 12px 16px;">
-                    <div class="review-actions-bar" style="justify-content: flex-end; gap: 8px;">
+            <div v-else class="detail-loading-box">
+                <i class="bi bi-exclamation-circle text-warning" style="font-size: 36px;"></i>
+                <p class="loading-desc">Chưa có dữ liệu chi tiết cho hồ sơ này.</p>
+            </div>
+
+            <template #footer>
+                <div class="detail-footer-actions">
+                    <template v-if="!detailLoading && currentDetail">
                         <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xlsm"
                             :on-change="(file) => handleUploadExcel(file, currentTask)"
                             :disabled="!canUpload || currentTask?.STATUS === 'RUNNING'" style="display: inline-block;">
@@ -574,17 +581,10 @@
                             @click="handleRerun(currentTask)">
                             <i class="bi bi-arrow-clockwise me-1"></i> Chạy Lại AI
                         </el-button>
-
-                        <el-button :size="buttonSize" @click="handleCloseDetailDialog">Đóng</el-button>
-                    </div>
+                    </template>
+                    <el-button :size="buttonSize" @click="handleCloseDetailDialog">Đóng</el-button>
                 </div>
-            </div>
-
-            <div v-else class="detail-loading-box">
-                <i class="bi bi-exclamation-circle text-warning" style="font-size: 36px;"></i>
-                <p class="loading-desc">Chưa có dữ liệu chi tiết cho hồ sơ này.</p>
-                <el-button size="small" type="primary" @click="handleCloseDetailDialog">Đóng</el-button>
-            </div>
+            </template>
         </el-dialog>
     </div>
 </template>
@@ -807,7 +807,7 @@ const tableRef = ref(null)
 const tableViewport = ref(null)
 const tableWidth = ref(0)
 const fixedLeft = computed(() => tableWidth.value >= 740 ? 'left' : false)
-const fixedRight = computed(() => tableWidth.value >= 1100 ? 'right' : false)
+const fixedRight = computed(() => tableWidth.value >= 1250 ? 'right' : false)
 const compactPagination = computed(() => tableWidth.value < 640)
 let tableResizeObserver
 const tableData = ref([])
