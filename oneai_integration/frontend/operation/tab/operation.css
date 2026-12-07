@@ -387,30 +387,14 @@
    4. BẢNG DỮ LIỆU ĐỐI SOÁT (HIGH DENSITY & STICKY COLUMN UX)
    ==================================================================== */
 .table-container {
+  box-sizing: border-box;
   width: 100%;
-  overflow-x: auto;
+  min-width: 0;
+  overflow: hidden;
   border: 1px solid var(--mep-border);
   border-radius: 8px;
   background-color: var(--mep-bg-surface);
   transition: var(--mep-transition);
-}
-
-.table-container::-webkit-scrollbar {
-  height: 8px;
-}
-
-.table-container::-webkit-scrollbar-track {
-  background: var(--mep-scrollbar-track);
-  border-radius: 4px;
-}
-
-.table-container::-webkit-scrollbar-thumb {
-  background: var(--mep-scrollbar-thumb);
-  border-radius: 4px;
-}
-
-.table-container::-webkit-scrollbar-thumb:hover {
-  background: var(--mep-scrollbar-thumb-hover);
 }
 
 /* Element Plus Table Styles */
@@ -585,10 +569,19 @@
 
 .pagination-bar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: center;
   align-items: center;
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
+  padding: 10px 8px;
+}
+
+.pagination-bar :deep(.el-pagination) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: 100%;
+  row-gap: 6px;
 }
 
 /* ====================================================================

@@ -174,6 +174,16 @@ class MinioStorageManager:
             print(f"⚠️ [MinIO Open Warning] Không thể mở object {object_key}: {exc}")
             return None
 
+    def list_legacy_inputs(self, keyid: str, month: Optional[str] = None):
+        if not self.is_available():
+            return []
+        prefixes = dict.fromkeys(self.get_obj_key(keyid, "inputs", "", month=m) for m in (month, None))
+        return [
+            obj.object_name for prefix in prefixes
+            for obj in self.client.list_objects(self.bucket_name, prefix=prefix, recursive=False)
+            if obj.object_name.startswith(prefix) and not obj.object_name.endswith("/")
+        ]
+
     @staticmethod
     def stream_object(response, chunk_size: int = 32 * 1024) -> Generator[bytes, None, None]:
         """Generator stream dữ liệu từng chunk từ MinIO response và tự giải phóng kết nối."""

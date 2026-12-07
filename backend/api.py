@@ -21,7 +21,7 @@ from engine import run_mep_pipeline
 from sql import (
     update_task_status, update_review_decision, batch_upsert_tasks,
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
-    clear_task_month, get_task_location, get_task_status, get_task_report_link
+    clear_task_month, get_task_input, get_task_location, get_task_status, get_task_report_link
 )
 from minio_storage import minio_storage, MEP_PAYMENT_MINIO__PREFIX
 from detail_builder import safe_id
@@ -358,6 +358,13 @@ async def health_check():
     return {"status": "ok", "service": "MEP Payment AI Worker", "timestamp": time.time()}
 
 
+def valid_input_filename(filename):
+    return bool(
+        filename and Path(filename).suffix.lower() in (".xlsx", ".xlsm")
+        and not re.search(r'[\\/:*?"<>|\x00-\x1f]', filename)
+    )
+
+
 @app.post("/mep_payment/upload")
 async def upload_excel_task(
     background_tasks: BackgroundTasks,
@@ -379,14 +386,17 @@ async def upload_excel_task(
             )
 
         # Chống xung đột đồng thời (Concurrency check): Nếu task đang RUNNING thì chặn upload đè
-        current_status = get_task_status(KEYID)
-        if current_status == "RUNNING":
+        KEYID = KEYID.strip()
+        db_month, current_status = get_task_location(KEYID)
+        if current_status is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ để tải file lên.")
+        if str(current_status).strip().upper() == "RUNNING":
             raise HTTPException(
                 status_code=409,
                 detail=f"Hồ sơ [{KEYID}] đang được chạy đối soát bởi hệ thống! Vui lòng đợi hoàn tất."
             )
 
-        if not file.filename.endswith(('.xlsx', '.xlsm')):
+        if not valid_input_filename(file.filename):
             raise HTTPException(
                 status_code=400, detail="Chỉ chấp nhận file Excel (.xlsx / .xlsm)")
 
@@ -397,11 +407,14 @@ async def upload_excel_task(
                 status_code=413,
                 detail=f"Dung lượng file ({file.size / (1024*1024):.1f}MB) vượt quá giới hạn ({config.MAX_UPLOAD_SIZE_MB}MB)!")
 
-        safe_keyid = KEYID.replace('/', '_').replace('\\', '_')
-        session_name = f"session_{safe_keyid}_{int(time.time())}"
+        upload_id = str(time.time_ns())
+        input_ref = f"{upload_id}/{file.filename}"
+        if len(input_ref.encode("utf-8")) > 1024:
+            raise HTTPException(status_code=400, detail="Tên file Excel quá dài.")
+        session_name = f"session_{safe_id(KEYID)}_{upload_id}"
 
         # Xác định tháng thanh toán để tổ chức thư mục MinIO
-        actual_month = (payment_month or "").strip() or get_task_payment_month(KEYID) or time.strftime("%Y-%m")
+        actual_month = db_month or (payment_month or "").strip() or time.strftime("%Y-%m")
 
         # 1. Thư mục lưu file Excel upload
         private_session_dir = PRIVATE_EXCEL_DIR / session_name
@@ -427,7 +440,7 @@ async def upload_excel_task(
         if minio_storage.is_available():
             try:
                 minio_storage.upload_file(
-                    excel_path, minio_storage.get_obj_key(KEYID, "inputs", file.filename, month=actual_month))
+                    excel_path, minio_storage.get_obj_key(KEYID, "inputs", input_ref, month=db_month))
             except Exception:
                 pass
 
@@ -436,7 +449,8 @@ async def upload_excel_task(
             status="RUNNING",
             reason="Đã nhận file, AI đang bóc tách ngầm...",
             progress=5,
-            pic=uploader_name
+            pic=uploader_name,
+            input_file_ref=input_ref
         )
         background_tasks.add_task(
             run_ai_task_background, KEYID, project_session_dir, str(excel_path), actual_month)
@@ -449,6 +463,75 @@ async def upload_excel_task(
 
 
 REPORT_XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+INPUT_XLSM_TYPE = "application/vnd.ms-excel.sheet.macroEnabled.12"
+
+
+def find_local_input(keyid, upload_id=None, filename=None):
+    prefix = f"session_{safe_id(keyid)}_"
+    candidates = []
+    for root in dict.fromkeys((PRIVATE_EXCEL_DIR, PROJECT_STORAGE_DIR)):
+        if not root.is_dir():
+            continue
+        sessions = (root / f"{prefix}{upload_id}",) if upload_id else root.iterdir()
+        for session in sessions:
+            stamp = session.name.removeprefix(prefix)
+            if stamp == session.name or not stamp.isdecimal() or not session.is_dir() or session.is_symlink():
+                continue
+            timestamp = int(stamp)
+            # Hồ sơ cũ dùng mốc giây, còn lần upload mới phải có tham chiếu trong DB.
+            if upload_id is None and timestamp >= 10**12:
+                continue
+            files = (session / filename,) if filename else session.iterdir()
+            for path in files:
+                if valid_input_filename(path.name) and path.is_file() and not path.is_symlink():
+                    candidates.append((timestamp, path))
+    if candidates:
+        newest_stamp = max(stamp for stamp, _ in candidates)
+        newest_files = dict.fromkeys(path for stamp, path in candidates if stamp == newest_stamp)
+        if len(newest_files) > 1:
+            raise HTTPException(status_code=409, detail="Hồ sơ có nhiều file gốc. Vui lòng tải lại file cần sử dụng.")
+        return next(iter(newest_files))
+
+
+@app.get("/mep_payment/inputs/{keyid}")
+def download_task_input(keyid: str):
+    keyid = keyid.strip()
+    task = get_task_input(keyid)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ.")
+
+    month, input_ref = task
+    filename = None
+    upload_id = None
+    if input_ref:
+        upload_id, _, filename = input_ref.partition("/")
+        if not upload_id.isdecimal() or not valid_input_filename(filename):
+            raise HTTPException(status_code=404, detail="Không tìm thấy file gốc của hồ sơ.")
+
+    path = find_local_input(keyid, upload_id, filename)
+    if path is not None:
+        media_type = INPUT_XLSM_TYPE if path.suffix.lower() == ".xlsm" else REPORT_XLSX_TYPE
+        return FileResponse(path, filename=path.name, media_type=media_type)
+
+    if minio_storage.is_available():
+        if input_ref:
+            object_key = minio_storage.get_obj_key(keyid, "inputs", input_ref, month=month)
+        else:
+            keys = [key for key in minio_storage.list_legacy_inputs(keyid, month or time.strftime("%Y-%m"))
+                    if valid_input_filename(key.rsplit("/", 1)[-1])]
+            if len(keys) > 1:
+                raise HTTPException(status_code=409, detail="Hồ sơ có nhiều file gốc. Vui lòng tải lại file cần sử dụng.")
+            object_key = keys[0] if keys else None
+        response = minio_storage.open_object(object_key)
+        if response is not None:
+            filename = filename or object_key.rsplit("/", 1)[-1]
+            media_type = INPUT_XLSM_TYPE if Path(filename).suffix.lower() == ".xlsm" else REPORT_XLSX_TYPE
+            return StreamingResponse(
+                minio_storage.stream_object(response), media_type=media_type,
+                headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"},
+            )
+
+    raise HTTPException(status_code=404, detail="Không tìm thấy file gốc của hồ sơ.")
 
 
 def validate_report_filename(filename: str):

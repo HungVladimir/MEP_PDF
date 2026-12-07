@@ -154,6 +154,18 @@ def get_task_report_link(keyid: str, completed_only=False):
         conn.close()
 
 
+def get_task_input(keyid: str):
+    conn = get_cur()
+    try:
+        rows = conn.execute(
+            sql="SELECT PAYMENT_MONTH, INPUT_FILE_REF FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS WHERE KEYID = :KEYID",
+            params={"KEYID": keyid}, res=result_type.TUPLE,
+        )
+        return rows[0] if rows else None
+    finally:
+        conn.close()
+
+
 def insert_task(cur, r: dict):
     """Thêm 1 dòng mới vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Chỉ INSERT)."""
     sql = """
@@ -271,16 +283,18 @@ def delete_tasks(keyids: list) -> int:
         raise
 
 
-def update_task_status(keyid: str, status: str, error_count: int = 0, result_link: str = None, reason: str = "", progress: int = None, pic: str = None):
+def update_task_status(keyid: str, status: str, error_count: int = 0, result_link: str = None, reason: str = "", progress: int = None, pic: str = None, input_file_ref: str = None):
     """Cập nhật trạng thái tiến độ vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Hỗ trợ tự động cập nhật PIC/Người upload)."""
     try:
         progress_sql = "PROGRESS = :PROGRESS," if progress is not None else ""
         pic_sql = "PIC = :PIC, REVIEW_BY = :PIC," if pic else ""
+        input_sql = "INPUT_FILE_REF = :INPUT_FILE_REF," if input_file_ref is not None else ""
         sql = f"""
             UPDATE LOCAL_AI.MEP_PAYMENT_ANALYSIS
             SET STATUS       = :STATUS,
                 {progress_sql}
                 {pic_sql}
+                {input_sql}
                 ERROR_COUNT  = :ERROR_COUNT,
                 RESULT_LINK  = :RESULT_LINK,
                 REASON       = :REASON,
@@ -299,6 +313,8 @@ def update_task_status(keyid: str, status: str, error_count: int = 0, result_lin
             params["PROGRESS"] = int(progress)
         if pic:
             params["PIC"] = str(pic).strip()
+        if input_file_ref is not None:
+            params["INPUT_FILE_REF"] = input_file_ref
         cur = get_cur()
         cur.execute(sql, params=params)
         if hasattr(cur, 'commit'):

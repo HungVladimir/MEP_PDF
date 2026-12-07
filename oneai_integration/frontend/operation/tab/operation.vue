@@ -53,7 +53,7 @@
 
             <!-- THANH TÌM KIẾM ĐA NĂNG MỤC 8 (OMNI SEARCH: WO, TÊN CV, PIC, BỘ PHẬN) -->
             <el-input v-model="searchKeyword" placeholder="Tìm theo số WO, tên công việc, người phụ trách, bộ phận..."
-                clearable class="toolbar-search" style="width: 380px;" :disabled="hasDrafts"
+                clearable class="toolbar-search" :disabled="hasDrafts"
                 @keydown.enter="submitSearch" @clear="submitSearch" @compositionstart="beginSearchComposition"
                 @compositionend="endSearchComposition" />
         </div>
@@ -117,18 +117,18 @@
         </div>
 
         <!-- 4. BẢNG DỮ LIỆU ĐỐI SOÁT (TABLE GRID HỖ TRỢ INLINE EDIT & STICKY COLUMNS) -->
-        <div class="table-container">
-            <el-table ref="tableRef" :data="tableData" border height="660" size="small" style="width: 100%"
+        <div ref="tableViewport" class="table-container">
+            <el-table ref="tableRef" :data="tableData" border max-height="clamp(280px, 65vh, 660px)" size="small" style="width: 100%"
                 show-overflow-tooltip empty-text="Không có dữ liệu đối soát" @selection-change="handleSelectionChange">
                 <!-- CỘT CHECKBOX CHỌN DÒNG (STICKY LEFT) -->
-                <el-table-column type="selection" width="45" align="center" fixed="left" />
+                <el-table-column type="selection" width="42" align="center" :fixed="fixedLeft" />
 
                 <!-- CỘT STT (STICKY LEFT) -->
-                <el-table-column prop="STT" label="STT" width="55" align="center" fixed="left" />
+                <el-table-column prop="STT" label="STT" width="46" align="center" :fixed="fixedLeft" />
 
                 <!-- CỘT: SỐ CÔNG VIỆC (SỐ WO) - DOUBLE-CLICK CHỈNH SỬA TRỰC TIẾP TRÊN Ô -->
-                <el-table-column prop="KEYID" label="SỐ CÔNG VIỆC (WO)" width="165" sortable align="center"
-                    fixed="left">
+                <el-table-column prop="KEYID" label="SỐ WO" width="140" sortable align="center"
+                    :fixed="fixedLeft">
                     <template #default="{ row }">
                         <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.KEYID"
                             placeholder="Nhập số WO..." size="mini" class="inline-input"
@@ -141,7 +141,7 @@
                 </el-table-column>
 
                 <!-- CỘT: TÊN CÔNG VIỆC (TĂNG ĐỘ RỘNG ĐỂ KHÔNG BỊ RỚT DÒNG) -->
-                <el-table-column prop="TASK_NAME" label="TÊN CÔNG VIỆC" min-width="260">
+                <el-table-column prop="TASK_NAME" label="TÊN CÔNG VIỆC" min-width="205">
                     <template #default="{ row }">
                         <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.TASK_NAME"
                             placeholder="Tên công việc..." size="mini" class="inline-input" />
@@ -152,7 +152,7 @@
                 </el-table-column>
 
                 <!-- CỘT: THÁNG KIỂM TRA (THÁNG KT - HỖ TRỢ CHỌN LỊCH TYPE=MONTH) -->
-                <el-table-column prop="PAYMENT_MONTH" label="THÁNG KT" width="125" align="center" sortable>
+                <el-table-column prop="PAYMENT_MONTH" label="THÁNG KT" width="116" align="center" sortable>
                     <template #default="{ row }">
                         <el-date-picker v-if="row.isNew || row.isEditing" v-model="row.PAYMENT_MONTH" type="month"
                             placeholder="YYYY-MM" value-format="YYYY-MM" size="mini"
@@ -166,7 +166,7 @@
                 </el-table-column>
 
                 <!-- CỘT: NGƯỜI PHỤ TRÁCH (PIC) -->
-                <el-table-column prop="PIC" label="NGƯỜI PHỤ TRÁCH" width="130" align="center">
+                <el-table-column prop="PIC" label="NGƯỜI PHỤ TRÁCH" min-width="150" align="center">
                     <template #default="{ row }">
                         <el-input v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.PIC"
                             placeholder="PIC..." size="mini" class="inline-input" />
@@ -177,7 +177,7 @@
                 </el-table-column>
 
                 <!-- CỘT: GROUP (CHỌN GROUP ĐỂ LỌC PART TƯƠNG ỨNG) -->
-                <el-table-column prop="GROUP_NAME" label="GROUP" width="160" align="center">
+                <el-table-column prop="GROUP_NAME" label="GROUP" min-width="108" align="center">
                     <template #default="{ row }">
                         <el-select v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.GROUP_NAME"
                             placeholder="Chọn Group..." size="mini" filterable clearable @change="onGroupChange(row)">
@@ -191,7 +191,7 @@
                 </el-table-column>
 
                 <!-- CỘT: PART (PHỤ THUỘC VÀO GROUP ĐÃ CHỌN) -->
-                <el-table-column prop="PART_NAME" label="PART" width="170" align="center">
+                <el-table-column prop="PART_NAME" label="PART" min-width="132" align="center">
                     <template #default="{ row }">
                         <el-select v-if="row.isNew || row.isEditing" :disabled="isSaving" v-model="row.PART_NAME"
                             :placeholder="row.GROUP_NAME ? 'Chọn Part...' : 'Chọn Group trước'" size="mini" filterable
@@ -207,7 +207,7 @@
                 </el-table-column>
 
                 <!-- CỘT: TRẠNG THÁI (STATUS) -->
-                <el-table-column prop="STATUS" label="TRẠNG THÁI" width="135" align="center" sortable>
+                <el-table-column prop="STATUS" label="TRẠNG THÁI" width="120" align="center" sortable>
                     <template #default="{ row }">
                         <el-tag v-if="row.STATUS === 'COMPLETED'" type="success" effect="light">Hoàn Tất</el-tag>
                         <div v-else-if="row.STATUS === 'RUNNING'" class="progress-cell">
@@ -221,24 +221,18 @@
                     </template>
                 </el-table-column>
 
-                <!-- CỘT: TÀI LIỆU ĐÍNH KÈM (UPLOAD FILE EXCEL) -->
-                <el-table-column label="TÀI LIỆU ĐÍNH KÈM" width="135" align="center">
+                <el-table-column label="TÀI LIỆU ĐÍNH KÈM" width="142" align="center">
                     <template #default="{ row }">
-                        <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xlsm"
-                            :on-change="(file) => handleUploadExcel(file, row)"
-                            :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew">
-                            <el-button class="btn-upload-file" :size="buttonSize" :loading="row.STATUS === 'RUNNING'"
-                                :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew"
-                                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
-                                <i v-if="row?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
-                                {{ row.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload' }}
-                            </el-button>
-                        </el-upload>
+                        <el-button v-if="canDownloadInput(row)" type="text" size="small" class="download-btn"
+                            :loading="downloadingInputs.has(row.KEYID)" @click="handleDownloadInput(row)">
+                            Tải tài liệu gốc
+                        </el-button>
+                        <span v-else class="text-muted">—</span>
                     </template>
                 </el-table-column>
 
                 <!-- CỘT: KẾT QUẢ KIỂM TRA (CLICK VÀO BADGE ĐỂ MỞ MODAL SOI CHI TIẾT) -->
-                <el-table-column label="KẾT QUẢ KIỂM TRA" width="150" align="center">
+                <el-table-column label="KẾT QUẢ KIỂM TRA" width="134" align="center">
                     <template #default="{ row }">
                         <div v-if="row.STATUS === 'COMPLETED'">
                             <el-tag :type="Number(row.ERROR_COUNT) === 0 ? 'success' : 'danger'" effect="light"
@@ -260,7 +254,7 @@
                 </el-table-column>
 
                 <!-- CỘT: CHI TIẾT BÁO CÁO & DUYỆT (STICKY RIGHT GIÚP THAO TÁC DUYỆT / TẢI BÁO CÁO TỨC THÌ) -->
-                <el-table-column label="CHI TIẾT BÁO CÁO" width="180" align="center" fixed="right">
+                <el-table-column label="CHI TIẾT BÁO CÁO" width="150" align="center" :fixed="fixedRight">
                     <template #default="{ row }">
                         <div v-if="row.STATUS === 'COMPLETED'">
                             <!-- Nút tải file báo cáo -->
@@ -281,13 +275,28 @@
                         <span v-else style="color: #909399;">-</span>
                     </template>
                 </el-table-column>
+                <el-table-column label="UPLOAD" width="108" align="center" :fixed="fixedRight">
+                    <template #default="{ row }">
+                        <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xlsm"
+                            :on-change="(file) => handleUploadExcel(file, row)"
+                            :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing">
+                            <el-button class="btn-upload-file" :size="buttonSize" :loading="row.STATUS === 'RUNNING'"
+                                :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing"
+                                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
+                                <i v-if="row?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
+                                {{ row.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload' }}
+                            </el-button>
+                        </el-upload>
+                    </template>
+                </el-table-column>
             </el-table>
 
             <!-- 5. THANH PHÂN TRANG -->
             <div class="pagination-bar">
                 <el-button size="small" @click="goFirst" :disabled="page === 1">First</el-button>
                 <el-pagination :disabled="hasDrafts" v-model:current-page="page" v-model:page-size="pageSize"
-                    :page-sizes="[20, 30, 50, 100]" :total="total" layout="total, sizes, prev, pager, next, jumper"
+                    :page-sizes="[20, 30, 50, 100]" :total="total" :pager-count="compactPagination ? 5 : 7"
+                    :layout="compactPagination ? 'total, sizes, prev, pager, next' : 'total, sizes, prev, pager, next, jumper'"
                     @current-change="handlePageChange" @size-change="handleSizeChange" />
                 <el-button size="small" @click="goLast" :disabled="page >= totalPages">Last</el-button>
             </div>
@@ -795,6 +804,12 @@ const onGroupChange = (row) => {
 
 // Bảng dữ liệu & Phân trang
 const tableRef = ref(null)
+const tableViewport = ref(null)
+const tableWidth = ref(0)
+const fixedLeft = computed(() => tableWidth.value >= 740 ? 'left' : false)
+const fixedRight = computed(() => tableWidth.value >= 1100 ? 'right' : false)
+const compactPagination = computed(() => tableWidth.value < 640)
+let tableResizeObserver
 const tableData = ref([])
 const editableFields = ['KEYID', 'TASK_NAME', 'PAYMENT_MONTH', 'PIC', 'GROUP_NAME', 'PART_NAME']
 const originalValues = new WeakMap()
@@ -1503,6 +1518,33 @@ const reportDownloadError = async (err, fallback) => {
     return data?.detail || fallback
 }
 
+const responseFilename = (response, fallback) => {
+    const disposition = response.headers['content-disposition'] || ''
+    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)
+    const quotedName = disposition.match(/filename="?([^";]+)"?/i)
+    return encodedName ? decodeURIComponent(encodedName[1]) : quotedName?.[1] || fallback
+}
+
+const downloadingInputs = ref(new Set())
+const canDownloadInput = (row) => Boolean(row.KEYID && !row.isNew && !row.isEditing &&
+    (Number(row.HAS_INPUT_FILE) === 1 || ['RUNNING', 'COMPLETED', 'CANCEL'].includes(row.STATUS)))
+
+const handleDownloadInput = async (row) => {
+    if (!canDownloadInput(row) || downloadingInputs.value.has(row.KEYID)) return
+    const keyid = row.KEYID
+    downloadingInputs.value.add(keyid)
+    try {
+        const url = `${FASTAPI_BASE_URL}/mep_payment/inputs/${encodeURIComponent(keyid)}`
+        const res = await axios.get(url, { responseType: 'blob' })
+        const extension = /macroenabled/i.test(res.headers['content-type'] || '') ? 'xlsm' : 'xlsx'
+        saveReportBlob(res.data, responseFilename(res, `${keyid}.${extension}`))
+    } catch (err) {
+        ElMessage.error(await reportDownloadError(err, 'Không thể tải file gốc của hồ sơ.'))
+    } finally {
+        downloadingInputs.value.delete(keyid)
+    }
+}
+
 const handleDownloadFile = async (row) => {
     if (!row.RESULT_LINK) return
 
@@ -1513,12 +1555,7 @@ const handleDownloadFile = async (row) => {
         ElMessage.info("Đang chuẩn bị tải file báo cáo...")
         const url = `${FASTAPI_BASE_URL}/mep_payment/reports/${encodeURIComponent(row.KEYID)}`
         const res = await axios.get(url, { responseType: 'blob' })
-        const disposition = res.headers['content-disposition'] || ''
-        const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)
-        const quotedName = disposition.match(/filename="?([^";]+)"?/i)
-        const filename = encodedName ? decodeURIComponent(encodedName[1])
-            : quotedName?.[1] || `${row.KEYID}.xlsx`
-        saveReportBlob(res.data, filename)
+        saveReportBlob(res.data, responseFilename(res, `${row.KEYID}.xlsx`))
 
         ElMessage.success("Tải file thành công!")
     } catch (err) {
@@ -1654,6 +1691,10 @@ const handleUploadExcel = async (file, row) => {
 
     try {
         const res = await axios.post(`${FASTAPI_BASE_URL}/mep_payment/upload`, formData)
+        if (res.data.status === 'error') throw new Error(res.data.message || 'Tải file lên thất bại.')
+        row.HAS_INPUT_FILE = 1
+        const savedRow = tableData.value.find(r => r.KEYID === row.KEYID)
+        if (savedRow) savedRow.HAS_INPUT_FILE = 1
         ElMessage.success(res.data.message || "Tải lên thành công! AI đang bóc tách ngầm.")
         startSmartPollingIfNeeded()
         loadKpiSummary()
@@ -1734,6 +1775,15 @@ onMounted(() => {
     checkTheme()
     loadUserPermissions()
 
+    const viewport = tableViewport.value
+    tableWidth.value = viewport.clientWidth
+    if (typeof ResizeObserver !== 'undefined') {
+        tableResizeObserver = new ResizeObserver(([entry]) => {
+            tableWidth.value = entry.contentRect.width
+        })
+        tableResizeObserver.observe(viewport)
+    }
+
     // Lắng nghe thay đổi theme từ hệ điều hành / trình duyệt máy tính (Computer OS Mode)
     if (window.matchMedia) {
         mediaQueryWatcher = window.matchMedia('(prefers-color-scheme: dark)')
@@ -1757,6 +1807,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+    tableResizeObserver?.disconnect()
     clearTimeout(searchTimer)
     searchRevision++
     stopSmartPolling()

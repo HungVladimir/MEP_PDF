@@ -40,6 +40,7 @@ getdata_page = QuerySettings(
         NVL(PROGRESS, 0) AS PROGRESS,
         ERROR_COUNT,
         RESULT_LINK,
+        CASE WHEN INPUT_FILE_REF IS NOT NULL THEN 1 ELSE 0 END AS HAS_INPUT_FILE,
         REASON,
         REVIEW_DECISION,
         REVIEW_NOTE,
