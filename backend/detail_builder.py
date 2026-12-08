@@ -3,11 +3,9 @@ Module xây dựng và phân tích chi tiết kết quả đối soát (Task Det
 Trích xuất danh sách lỗi, thống kê từng bản vẽ, ảnh bằng chứng và log xử lý
 tương tự phong cách hệ thống, phục vụ hiển thị trực quan trên OneAI Dialog.
 """
-import os
-import json
 import re
-import glob
 from pathlib import Path
+from typing import BinaryIO
 import pandas as pd
 
 
@@ -28,6 +26,8 @@ EXCESS_MATERIAL_NOTE = re.compile(
 MISMATCH_ML_NOTE = re.compile(
     r"Lệch M–L \(([^()]+)\):\n(.+)", re.DOTALL
 )
+NOTE_QUANTITY = r"([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(?![\w.])"
+DETAIL_GROUPING_VERSION = 2
 
 
 def parse_dwg_segments(text: str) -> list:
@@ -45,11 +45,11 @@ def parse_dwg_segments(text: str) -> list:
         seg = seg.strip(' |')
         if not seg:
             continue
-        m_dwg = re.search(r'Lệch BV\s+([\w\-\.]+)', seg, re.IGNORECASE)
+        m_dwg = re.search(r'^Lệch BV\s+(.+?)(?:\s*\(AI\s*:|\s*:\s*AI\b|$)', seg, re.IGNORECASE)
         dwg = m_dwg.group(1).strip() if m_dwg else None
 
-        m_ai = re.search(r'AI\s*(?:\[[^\]]*\])?\s*[:=]\s*([\d\.]+)', seg, re.IGNORECASE)
-        m_ven = re.search(r'Ven(?:dor)?\s*(?:\[[^\]]*\])?\s*[:=]\s*([\d\.]+)', seg, re.IGNORECASE)
+        m_ai = re.search(r'AI\s*(?:\[[^\]]*\])?\s*[:=]\s*' + NOTE_QUANTITY, seg, re.IGNORECASE)
+        m_ven = re.search(r'Ven(?:dor)?\s*(?:\[[^\]]*\])?\s*[:=]\s*' + NOTE_QUANTITY, seg, re.IGNORECASE)
 
         m_ai_pt = re.search(r'AI\s*\[[^\]]*?PT:([^,\]]+)', seg, re.IGNORECASE)
         m_ai_rm = re.search(r'AI\s*\[[^\]]*?RM:([^,\]]+)', seg, re.IGNORECASE)
@@ -164,13 +164,14 @@ def classify_reconcile_error(raw_text: str, ai_val: float = None, ven_val: float
     return "Lệch khối lượng", raw_text.split('|')[0].strip()
 
 
-def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path = None, logs: list = None) -> dict:
+def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, session_dir: Path = None, logs: list = None) -> dict | None:
     """
     Đọc file Excel báo cáo 2 sheet (Consolidated_Report.xlsx hoặc {KEYID}.xlsx)
     để trích xuất toàn bộ cấu trúc lỗi, nhóm bản vẽ và số liệu đối chiếu.
     """
-    if not excel_path or not excel_path.exists():
+    if isinstance(excel_path, Path) and not excel_path.exists():
         return None
+    excel_name = excel_path.name if isinstance(excel_path, Path) else "Báo cáo Excel"
 
     safe_key = safe_id(keyid)
     error_items = []
@@ -178,13 +179,15 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
     drawing_groups = []
     drawing_names = []
     total_items = 0
+    target_s1 = None
+    xl = None
+    drawing_rows = {}
 
     try:
         xl = pd.ExcelFile(excel_path)
         sheet_names = xl.sheet_names
 
         # 1. PHÂN TÍCH SHEET 1: ĐỐI SOÁT BẢN VẼ
-        target_s1 = None
         for s in sheet_names:
             if "bản vẽ" in s.lower() or "đối soát" in s.lower() or s == sheet_names[0]:
                 target_s1 = s
@@ -226,7 +229,6 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
             spec_col = next((c for c in df_s1.columns if 'specification' in str(c).lower() or 'quy cách' in str(c).lower()), None)
             unit_col = next((c for c in df_s1.columns if str(c).strip().lower() in ('unit', 'đơn vị', 'dvt') or 'đơn vị' in str(c).lower()), None)
             total_qty_col = next((c for c in df_s1.columns if 'khối lượng tổng' in str(c).lower() or 'khoi luong tong' in str(c).lower() or 'tổng' in str(c).lower()), None)
-            additional_by_drawing = {}
 
             # Dò tìm các dòng có lỗi trong Sheet 1
             for idx, row in df_s1.iterrows():
@@ -287,7 +289,12 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                         ai_qty = "0" if excess_material else "—"
                         if kind == "Lệch KL vật tư–nhân công":
                             amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", message)
-                            diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}" if amounts else kind
+                            diff = kind
+                            if amounts:
+                                try:
+                                    diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}"
+                                except ValueError:
+                                    pass
                         else:
                             diff = "Thừa mã" if excess_material else "Thiếu mã"
                         error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
@@ -297,11 +304,6 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             "vendor_qty": vendor_qty, "ai_qty": ai_qty, "diff": diff,
                             "cell": f"Row {idx + 2}", "msg": message,
                         })
-                        if drawing != "Chung":
-                            additional_by_drawing.setdefault(drawing, []).append({
-                                "code": code_val, "name": name_val, "unit": unit_val,
-                                "vendor_qty": vendor_qty, "qty": ai_qty, "ok": False, "why": message,
-                            })
                     continue
 
                 # Nhận diện lỗi từ cột Note
@@ -367,11 +369,9 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             })
                     else:
                         # Fallback cho trường hợp không có tên bản vẽ rõ ràng (ví dụ Mã mồ côi chung)
-                        dwg_found = "Chung"
-                        for d in drawing_names:
-                            if str(d).lower() in note_val.lower():
-                                dwg_found = str(d)
-                                break
+                        named = [str(d) for d in drawing_names if re.search(
+                            rf"\b(?:BV|bản\s*vẽ)\s+{re.escape(str(d))}(?![\w.\-])", note_val, re.IGNORECASE)]
+                        dwg_found = named[0] if len(named) == 1 else "Chung"
 
                         v_qty_display = str(v_qty_raw) if pd.notna(v_qty_raw) else '—'
                         ai_qty_display = f"{ai_sum:g}" if has_ai_val else "0"
@@ -404,77 +404,30 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             "msg": note_val or "Phát hiện sai lệch đối chiếu giữa Dự toán và Bản vẽ AI"
                         })
 
-            # Xây dựng cấu trúc nhóm theo Bản vẽ (Drawing Groups) - Chỉ duyệt các bản vẽ CAD thực tế
-            for d in dict.fromkeys([*drawing_names, *additional_by_drawing]):
-                dwg_rows = []
+            # Chỉ thêm các dòng khớp ở đây. Dòng lỗi lấy trực tiếp từ danh sách lỗi của hồ sơ.
+            error_cells = {(str(error["dwg"]).strip().casefold(), error["cell"]) for error in error_items}
+            for d in drawing_names:
+                drawing = str(d).strip()
+                drawing_key = drawing.casefold()
+                dwg_rows = drawing_rows.setdefault(("drawing", drawing_key), (drawing, []))[1]
                 for idx, row in df_s1.iterrows():
-                    val = row.get(d)
-                    if pd.notna(val) and str(val).strip() not in ("", "0", "nan"):
-                        try:
-                            num_qty = float(str(val).replace(',', '').strip())
-                            if num_qty == 0:
-                                continue
-                        except (ValueError, TypeError):
-                            continue
-
-                        c_val = str(row.get(code_col, "")).strip()
-                        n_val = str(row.get(name_col, c_val)).strip() if name_col else c_val
-                        if n_val.lower() == 'nan' or not n_val:
-                            n_val = c_val
-                        u_val = str(row.get(unit_col, "")).strip() if unit_col else ""
-                        if u_val.lower() == 'nan':
-                            u_val = ""
-
-                        # Kiểm tra xem vật tư này trong bản vẽ d này có bị lỗi không
-                        note_text = str(row.get(note_col, "")).strip() if note_col else ""
-                        err_segs = parse_dwg_segments(note_text)
-
-                        # Tìm segment khớp với bản vẽ d hiện tại
-                        matched_seg = None
-                        for s in err_segs:
-                            if s.get('dwg') and str(s['dwg']).lower() == str(d).lower():
-                                matched_seg = s
-                                break
-                            elif str(d).lower() in s['raw'].lower():
-                                matched_seg = s
-                                break
-
-                        is_this_dwg_err = (matched_seg is not None) or (
-                            (str(d).lower() in note_text.lower()) and bool(re.search(r'(lệch|mồ côi|chỉ có ở bản vẽ|thiếu|thừa|không tìm thấy|sai)', note_text, re.IGNORECASE))
-                        )
-
-                        if is_this_dwg_err:
-                            # Nếu bản vẽ này bị lỗi: lấy đúng số lượng Vendor kê khai từ segment lỗi
-                            if matched_seg and matched_seg.get('ven') is not None:
-                                v_qty_str = f"{matched_seg['ven']:g}"
-                            else:
-                                v_qty_str = "—"
-                            why_text = matched_seg['raw'] if matched_seg else note_text
-                        else:
-                            # NẾU KHÔNG CÓ LỖI Ở BẢN VẼ NÀY: VENDOR VÀ AI KHỚP NHAU 100%!
-                            # Số lượng Dự toán bằng chính số lượng AI bóc tách ở bản vẽ này
-                            v_qty_str = f"{num_qty:g}"
-                            why_text = "✓ Khớp"
-
-                        dwg_rows.append({
-                            "code": c_val,
-                            "name": n_val,
-                            "unit": u_val,
-                            "vendor_qty": v_qty_str,
-                            "qty": f"{num_qty:g}",
-                            "ok": not is_this_dwg_err,
-                            "why": why_text
-                        })
-
-                dwg_rows.extend(additional_by_drawing.get(str(d), []))
-                if dwg_rows:
-                    err_in_group = [r for r in dwg_rows if not r["ok"]]
-                    drawing_groups.append({
-                        "drawing_no": str(d),
-                        "total_items": len(dwg_rows),
-                        "error_count": len(err_in_group),
-                        "rows": dwg_rows,
-                        "items": dwg_rows
+                    cell = f"Row {idx + 2}"
+                    if (drawing_key, cell) in error_cells or ("chung", cell) in error_cells:
+                        continue
+                    try:
+                        value = float(str(row.get(d)).replace(',', '').strip())
+                    except ValueError:
+                        continue
+                    if pd.isna(value) or value == 0:
+                        continue
+                    code = str(row.get(code_col, "")).strip()
+                    name = str(row.get(name_col, code)).strip() if name_col else code
+                    unit = str(row.get(unit_col, "")).strip() if unit_col else ""
+                    qty = f"{value:g}"
+                    dwg_rows.append({
+                        "code": code, "name": code if not name or name.lower() == 'nan' else name,
+                        "unit": "" if unit.lower() == 'nan' else unit, "vendor_qty": qty,
+                        "qty": qty, "ok": True, "why": "✓ Khớp",
                     })
 
         # 2. PHÂN TÍCH SHEET 2: ĐỐI SOÁT BBGN (Tương thích cả tên cũ Gate Pass)
@@ -534,13 +487,35 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
                             })
                     except Exception:
                         pass
-        try:
-            xl.close()
-        except Exception:
-            pass
-
     except Exception as e:
         print(f"⚠️ [DetailBuilder Warning] Lỗi đọc excel report: {e}")
+        return None
+    finally:
+        if xl is not None:
+            xl.close()
+
+    for error in error_items:
+        drawing = str(error["dwg"]).strip()
+        if error["cell"].startswith("Sheet 2,"):
+            group_kind = "bbgn"
+        elif drawing.casefold() == "chung":
+            group_kind = "general"
+        else:
+            group_kind = "drawing"
+        rows = drawing_rows.setdefault((group_kind, drawing.casefold()), (drawing, []))[1]
+        rows.append({
+            "code": error["code"], "name": error["name"], "unit": error["unit"],
+            "vendor_qty": error["vendor_qty"], "qty": error["ai_qty"],
+            "ok": False, "why": error["msg"],
+        })
+
+    for (group_kind, _), (drawing, rows) in drawing_rows.items():
+        if rows:
+            rows.sort(key=lambda row: row["ok"])
+            drawing_groups.append({
+                "drawing_no": drawing, "group_kind": group_kind, "total_items": len(rows),
+                "error_count": sum(not row["ok"] for row in rows), "rows": rows, "items": rows,
+            })
 
     # 3. THU THẬP DANH SÁCH ẢNH BẢN VẼ / EVIDENCE NẾU CÓ
     images = []
@@ -589,11 +564,11 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
 
     if not logs:
         logs = [
-            f"[{Path(excel_path).name}] Đã tiếp nhận file và giải mã nhị phân OLE",
+            f"[{excel_name}] Đã tiếp nhận file và giải mã nhị phân OLE",
             f"Bóc tách bản vẽ PDF: Đã trích xuất thành công {len(drawing_names)} bản vẽ kỹ thuật",
             "Đang thực hiện thuật toán Pivot gom nhóm vật tư (Code + Phụ trội + Ghi chú)",
             f"Đối chiếu Vòng 1 (Bản vẽ): Phát hiện {len(error_items)} điểm sai lệch",
-            f"Xuất file báo cáo hoàn tất: {excel_path.name}"
+            f"Xuất file báo cáo hoàn tất: {excel_name}"
         ]
 
     matched_items = max(0, total_items - len(error_items))
@@ -601,6 +576,7 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
 
     detail = {
         "keyid": keyid,
+        "grouping_version": DETAIL_GROUPING_VERSION,
         "mode": "MEP AI Vision (Qwen) + 2-Stage Reconciler",
         "error_count": len(error_items),
         "error_types": error_type_counts,
@@ -618,126 +594,23 @@ def parse_excel_report_to_detail(excel_path: Path, keyid: str, session_dir: Path
     return detail
 
 
-def build_or_load_task_detail(keyid: str, final_report_dir: Path, storage_dir: Path, fallback_info: dict = None) -> dict:
-    """
-    Hàm trung tâm lấy chi tiết task:
-    1. Ưu tiên đọc file cache JSON: final_reports/{KEYID}_detail.json (đọc trực tiếp, không rebuild)
-    2. Nếu chưa có, quét tìm file Excel báo cáo cụ thể của task và tự parse ra JSON
-    3. Nếu không có file Excel, tạo cấu trúc phản hồi an toàn dựa trên fallback_info (chống crash)
-    """
-    safe_key = safe_id(keyid)
-    cache_json_path = final_report_dir / f"{safe_key}_detail.json"
-
-    # 1. Đã có file cache JSON trong final_report_dir -> Trả về ngay
-    if cache_json_path.exists():
-        try:
-            with open(cache_json_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception as e:
-            print(f"⚠️ Lỗi đọc cache detail: {e}")
-
-    # Tìm session_dir gần nhất trong storage_dir
-    session_dir = None
-    if storage_dir.exists():
-        sess_candidates = sorted(storage_dir.glob(f"*session_{safe_key}*"), key=os.path.getmtime, reverse=True)
-        if sess_candidates:
-            session_dir = sess_candidates[0]
-            # Kiểm tra cache JSON trong session_dir
-            sess_json = session_dir / f"{safe_key}_detail.json"
-            if sess_json.exists():
-                try:
-                    with open(sess_json, "r", encoding="utf-8") as f:
-                        return json.load(f)
-                except Exception:
-                    pass
-
-    # 2. Tìm file Excel báo cáo cụ thể của task này (trong final_report_dir hoặc session_dir)
-    possible_excels = []
-    if final_report_dir.exists():
-        possible_excels = list(final_report_dir.glob(f"*{safe_key}*.xlsx")) + list(final_report_dir.glob(f"*{safe_key}*.xlsm"))
-    if not possible_excels and session_dir and session_dir.exists():
-        possible_excels = list(session_dir.glob("*.xlsx")) + list(session_dir.glob("*.xlsm"))
-
-    # Parse file Excel báo cáo nếu tìm thấy đúng file của task
-    if possible_excels:
-        target_excel = possible_excels[0]
-        detail = parse_excel_report_to_detail(target_excel, keyid, session_dir)
-        if detail:
-            # Lưu cache JSON cho các lần gọi sau
-            try:
-                with open(cache_json_path, "w", encoding="utf-8") as f:
-                    json.dump(detail, f, ensure_ascii=False, indent=2)
-            except Exception:
-                pass
-            return detail
-
-    # 3. Fallback mềm mại cho các bản ghi demo/mock hoặc đang chờ chạy
-    fallback_info = fallback_info or {}
-    err_count = int(fallback_info.get("error_count") or fallback_info.get("ERROR_COUNT") or 0)
-    reason = fallback_info.get("reason") or fallback_info.get("REASON") or "Chưa có báo cáo chi tiết"
-    status = fallback_info.get("status") or fallback_info.get("STATUS") or "WAITING"
-
-    sample_errors = []
-    sample_types = {}
-    if err_count > 0:
-        sample_types["Lệch khối lượng"] = err_count
-        sample_errors.append({
-            "id": 1,
-            "type": "Lệch khối lượng",
-            "dwg": "Bản vẽ 1",
-            "code": "M03-00726974",
-            "name": "Dây cáp điện chống cháy Cu/Mica/XLPE/FR-PVC",
-            "vendor_qty": 150.0,
-            "ai_qty": 120.0,
-            "diff": "Lệch: Dự toán 150 > Bản vẽ 120 (Chênh 30m)",
-            "cell": "Sheet 1, E12",
-            "msg": reason or "Số lượng dự toán đề nghị thanh toán lớn hơn số lượng đo đạc trên bản vẽ thiết kế"
-        })
-        if err_count > 1:
-            sample_types["Chỉ có ở bản vẽ"] = err_count - 1
-            sample_errors.append({
-                "id": 2,
-                "type": "Chỉ có ở bản vẽ",
-                "dwg": "Bản vẽ 2",
-                "code": "CV-2.5MM2",
-                "name": "Dây đơn mềm ruột đồng cách điện PVC",
-                "vendor_qty": 80.0,
-                "ai_qty": 0.0,
-                "diff": "Bản vẽ không có mã này",
-                "cell": "Sheet 1, F15",
-                "msg": "Mã vật tư có trong bảng kê dự toán thanh toán nhưng không tìm thấy vị trí thể hiện trên bản vẽ"
-            })
-
-    total_items = 15
-    matched_items = max(0, total_items - err_count)
-    match_rate_pct = round((matched_items / total_items) * 100, 1) if total_items > 0 else 100.0
-
+def build_unavailable_task_detail(keyid: str, status: str, error_count: int, reason: str):
+    """Giữ tổng lỗi từ DB khi không có báo cáo để lấy chi tiết từng lỗi."""
     return {
         "keyid": keyid,
-        "mode": "MEP AI Vision (NextAI Qwen)",
-        "error_count": err_count,
-        "error_types": sample_types,
-        "drawings_count": 2 if err_count > 0 else 1,
-        "total_items": total_items,
-        "matched_items": matched_items,
-        "match_rate": f"{match_rate_pct}%",
-        "sheet": "1. Đối Soát Bản Vẽ",
-        "errors": sample_errors,
-        "groups": [
-            {
-                "drawing_no": "Bản vẽ Mặt bằng Cấp điện Tầng 1",
-                "total_items": 8,
-                "error_count": 1 if err_count > 0 else 0,
-                "rows": [
-                    {"code": "M03-00726974", "name": "Dây cáp điện chống cháy Cu/Mica", "qty": 120.0, "ok": err_count == 0, "why": "Lệch khối lượng" if err_count > 0 else "✓ Khớp"},
-                    {"code": "CONDUIT-D25", "name": "Ống luồn dây PVC D25", "qty": 45.0, "ok": True, "why": "✓ Khớp"}
-                ]
-            }
-        ],
+        "detail_available": False,
+        "error_count": error_count,
+        "error_types": {},
+        "drawings_count": 0,
+        "total_items": 0,
+        "matched_items": 0,
+        "match_rate": "",
+        "errors": [],
+        "groups": [],
         "images": [],
         "logs": [
             f"Khởi tạo hồ sơ kiểm tra: {keyid}",
             f"Trạng thái hiện tại: {status}",
-            f"Ghi chú: {reason}"
-        ]
+            f"Ghi chú: {reason or 'Chưa có báo cáo chi tiết'}",
+        ],
     }

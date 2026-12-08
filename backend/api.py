@@ -4,6 +4,7 @@ import sys
 import shutil
 import time
 from contextlib import ExitStack
+from io import BytesIO
 from tempfile import TemporaryFile
 from urllib.parse import quote
 from pathlib import Path
@@ -897,12 +898,13 @@ async def get_task_detail(
 ):
     """
     Trả về chi tiết kết quả đối soát của task (danh sách lỗi, nhóm theo bản vẽ, ảnh bằng chứng, log).
-    Tối ưu hóa siêu tốc: Đọc trực tiếp cache local/MinIO trong < 20ms, tuyệt đối không gọi Oracle DB.
+    Đọc cache local hoặc MinIO trước, tạo lại từ báo cáo khi cache dùng cách nhóm cũ.
     """
     try:
         import json
-        from detail_builder import build_or_load_task_detail, safe_id
+        from detail_builder import DETAIL_GROUPING_VERSION, build_unavailable_task_detail, parse_excel_report_to_detail
         safe_key = safe_id(keyid)
+        old_detail = {}
 
         # 1. Nếu frontend truyền month, lưu ngay vào RAM cache để phục vụ các request ảnh tiếp theo
         if month:
@@ -910,12 +912,12 @@ async def get_task_detail(
 
         # Tự động đồng bộ số lỗi vào Oracle DB nếu có sự lệch số giữa DB và chi tiết bóc tách
         def _prepare_detail(detail_obj):
-            if detail_obj and "error_count" in detail_obj:
+            if detail_obj and detail_obj.get("detail_available", True) and "error_count" in detail_obj:
                 try:
                     true_cnt = int(detail_obj["error_count"])
                     if error_count is not None and int(error_count or 0) != true_cnt:
-                        from sql import update_task_status
-                        update_task_status(keyid=keyid, status=status or "COMPLETED", error_count=true_cnt)
+                        from sql import update_task_error_count
+                        update_task_error_count(keyid, true_cnt)
                         print(f"🔄 [Auto-sync Error Count] Đã tự động đồng bộ ERROR_COUNT {error_count} -> {true_cnt} cho {keyid}")
                 except Exception as sync_e:
                     print(f"⚠️ [Auto-sync Warning] {sync_e}")
@@ -931,7 +933,9 @@ async def get_task_detail(
             try:
                 with open(cache_json_path, "r", encoding="utf-8") as f:
                     cached_data = json.load(f)
-                    return _prepare_detail(cached_data)
+                    if cached_data.get("grouping_version") == DETAIL_GROUPING_VERSION:
+                        return _prepare_detail(cached_data)
+                    old_detail = cached_data
             except Exception:
                 pass
 
@@ -944,20 +948,46 @@ async def get_task_detail(
                 if data_bytes:
                     try:
                         cached_data = json.loads(data_bytes.decode('utf-8'))
-                        return _prepare_detail(cached_data)
+                        if cached_data.get("grouping_version") == DETAIL_GROUPING_VERSION:
+                            return _prepare_detail(cached_data)
+                        if not old_detail:
+                            old_detail = cached_data
                     except Exception as e:
                         print(f"⚠️ [MinIO Cache] Lỗi đọc JSON cache cho KEYID={keyid}: {e}")
 
-        # 4. Quét từ đĩa cục bộ / parse từ file Excel (Fallback)
-        fallback_info = {
-            "status": status,
-            "error_count": int(error_count or 0),
-            "reason": reason or ""
-        }
-        detail = build_or_load_task_detail(
-            keyid, FINAL_REPORT_DIR, PROJECT_STORAGE_DIR, fallback_info)
+        # Tạo lại cache từ đúng file báo cáo đang liên kết với hồ sơ.
+        if status == "COMPLETED" or old_detail:
+            try:
+                _, report_stream, report_path = resolve_excel_report(keyid)
+                prefix = f"session_{safe_key}_"
+                sessions = [path for path in PROJECT_STORAGE_DIR.iterdir()
+                            if path.is_dir() and path.name.startswith(prefix)
+                            and path.name[len(prefix):].isdigit()]
+                session = max(sessions, key=lambda path: path.stat().st_mtime, default=None)
+                logs = old_detail.get("logs")
+                if report_stream is None:
+                    detail = parse_excel_report_to_detail(report_path, keyid, session, logs=logs)
+                else:
+                    with BytesIO() as workbook:
+                        for chunk in minio_storage.stream_object(report_stream):
+                            workbook.write(chunk)
+                        workbook.seek(0)
+                        detail = parse_excel_report_to_detail(workbook, keyid, session, logs=logs)
+                if detail:
+                    if not detail["images"] and old_detail.get("images"):
+                        detail["images"] = old_detail["images"]
+                        detail["keyid"] = old_detail.get("keyid")
+                    detail = _prepare_detail(detail)
+                    try:
+                        cache_json_path.write_text(json.dumps(detail, ensure_ascii=False), encoding="utf-8")
+                    except OSError as cache_error:
+                        print(f"⚠️ [Detail Cache Warning] {cache_error}")
+                    return detail
+            except HTTPException as report_error:
+                if report_error.status_code != 404:
+                    raise
 
-        return _prepare_detail(detail)
+        return build_unavailable_task_detail(keyid, status, int(error_count or 0), reason)
     except Exception as e:
         print(f"❌ [FastAPI Error] get_task_detail: {e}")
         raise HTTPException(

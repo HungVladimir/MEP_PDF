@@ -166,6 +166,20 @@ def get_task_input(keyid: str):
         conn.close()
 
 
+def update_task_error_count(keyid: str, error_count: int):
+    conn = get_cur()
+    try:
+        conn.execute(
+            "UPDATE LOCAL_AI.MEP_PAYMENT_ANALYSIS SET ERROR_COUNT = :ERROR_COUNT WHERE KEYID = :KEYID",
+            params={"ERROR_COUNT": error_count, "KEYID": keyid},
+        )
+        commit = getattr(conn, 'commit', None) or getattr(getattr(conn, 'connection', None), 'commit', None)
+        if commit:
+            commit()
+    finally:
+        conn.close()
+
+
 def insert_task(cur, r: dict):
     """Thêm 1 dòng mới vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Chỉ INSERT)."""
     sql = """

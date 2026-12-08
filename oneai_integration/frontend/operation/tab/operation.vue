@@ -354,15 +354,15 @@
                         </b>
                         <span>Số lỗi phát hiện</span>
                     </div>
-                    <div class="m-stat">
+                    <div v-if="currentDetail.detail_available" class="m-stat">
                         <b>{{ currentDetail.drawings_count }}</b>
                         <span>Bản vẽ AI bóc tách</span>
                     </div>
-                    <div class="m-stat">
+                    <div v-if="currentDetail.detail_available" class="m-stat">
                         <b>{{ currentDetail.total_items }}</b>
                         <span>Dòng vật tư kiểm tra</span>
                     </div>
-                    <div class="m-stat"
+                    <div v-if="currentDetail.detail_available" class="m-stat"
                         :class="matchRate.isOk ? 'border-ok' : (matchRate.isWarn ? 'border-warn' : 'border-err')">
                         <b
                             :class="matchRate.isOk ? 'text-success' : (matchRate.isWarn ? 'text-warning' : 'text-danger')">
@@ -391,7 +391,10 @@
                             <span><i class="bi bi-exclamation-triangle-fill text-danger me-1"></i> Danh Sách Lỗi ({{
                                 currentDetail.errors?.length || 0 }})</span>
                         </template>
-                        <div v-if="!currentDetail.errors || currentDetail.errors.length === 0" class="clean-state-box">
+                        <div v-if="!currentDetail.detail_available" class="p-4 text-center text-muted">
+                            Chưa tải được chi tiết từng lỗi của hồ sơ này.
+                        </div>
+                        <div v-else-if="currentDetail.errors.length === 0" class="clean-state-box">
                             <i class="bi bi-check-circle-fill text-success" style="font-size: 42px;"></i>
                             <h4>Tuyệt vời! Không phát hiện lỗi sai lệch nào</h4>
                             <p class="text-muted">Tất cả số lượng vật tư giữa Dự toán nhà thầu và Bản vẽ thiết kế bóc
@@ -467,7 +470,7 @@
                     <el-tab-pane name="drawings" lazy>
                         <template #label>
                             <span><i class="bi bi-diagram-3 me-1"></i> Đối Chiếu Theo Bản Vẽ ({{
-                                currentDetail.groups?.length || 0 }})</span>
+                                currentDetail.groups?.filter(g => !g.group_kind || g.group_kind === 'drawing').length || 0 }})</span>
                         </template>
                         <div v-if="!currentDetail.groups || currentDetail.groups.length === 0"
                             class="p-4 text-center text-muted">
@@ -477,7 +480,9 @@
                             <el-collapse-item v-for="(g, idx) in currentDetail.groups" :key="idx" :name="String(idx)">
                                 <template #title>
                                     <div class="collapse-title-row">
-                                        <b>Bản vẽ: {{ g.drawing_no }}</b>
+                                        <b v-if="g.group_kind === 'bbgn'">Đối soát BBGN</b>
+                                        <b v-else-if="g.group_kind === 'general'">Lỗi chung (chưa gắn bản vẽ)</b>
+                                        <b v-else>Bản vẽ: {{ g.drawing_no }}</b>
                                         <span class="text-muted ms-3">({{ g.total_items }} vật tư)</span>
                                         <el-tag v-if="g.error_count > 0" type="danger" size="mini" class="ms-2">
                                             {{ g.error_count }} lỗi
@@ -493,9 +498,9 @@
                                     <el-table-column prop="name" label="Tên vật tư" min-width="145"
                                         show-overflow-tooltip />
                                     <el-table-column prop="unit" label="ĐVT" width="56" align="center" />
-                                    <el-table-column prop="vendor_qty" label="KL thanh toán" width="104"
+                                    <el-table-column prop="vendor_qty" :label="g.group_kind === 'bbgn' ? 'KL cần mang' : 'KL thanh toán'" width="104"
                                         align="center" />
-                                    <el-table-column prop="qty" label="SL Bản vẽ này" width="104" align="center">
+                                    <el-table-column prop="qty" :label="g.group_kind === 'bbgn' ? 'KL thực tế' : 'SL Bản vẽ (AI)'" width="104" align="center">
                                         <template #default="{ row }"><b class="text-primary">{{ row.qty
                                                 }}</b></template>
                                     </el-table-column>
@@ -1145,6 +1150,7 @@ const openDetailModal = async (row) => {
         const data = res.data || {}
         currentDetail.value = {
             keyid: data.keyid || row.KEYID,
+            detail_available: data.detail_available !== false,
             mode: data.mode || 'MEP AI Vision (Qwen)',
             error_count: Number(data.error_count ?? row.ERROR_COUNT ?? 0),
             error_types: (data.error_types && typeof data.error_types === 'object') ? data.error_types : {},
@@ -1164,31 +1170,14 @@ const openDetailModal = async (row) => {
             row.ERROR_COUNT = currentDetail.value.error_count
         }
     } catch (err) {
-        console.warn("Không thể tải chi tiết từ API Worker, dùng dữ liệu fallback:", err)
-        const totalItm = 12
-        const errCnt = Number(row.ERROR_COUNT || 0)
+        console.warn("Không thể tải chi tiết từ API Worker:", err)
         currentDetail.value = {
             keyid: row.KEYID,
+            detail_available: false,
             mode: 'MEP AI Vision (Qwen)',
-            error_count: errCnt,
-            error_types: errCnt > 0 ? { 'Lệch số lượng đối soát': errCnt } : {},
-            drawings_count: 1,
-            total_items: totalItm,
-            matched_items: Math.max(0, totalItm - errCnt),
-            match_rate: `${Math.round(Math.max(0, totalItm - errCnt) / totalItm * 1000) / 10}%`,
-            sheet: '1. Đối Soát Bản Vẽ',
-            errors: row.ERROR_COUNT > 0 ? [{
-                id: 1,
-                type: 'Lệch số lượng đối soát',
-                dwg: 'Bản vẽ 1',
-                code: 'M03-00726974',
-                name: 'Dây cáp điện chống cháy Cu/Mica/XLPE/FR-PVC',
-                vendor_qty: '150.00',
-                ai_qty: '120.00',
-                diff: `Lệch: Dự toán 150 > Bản vẽ 120 (Chênh 30)`,
-                cell: 'Sheet 1',
-                msg: row.REASON || 'Số lượng dự toán đề nghị thanh toán lớn hơn số lượng đo đạc trên bản vẽ thiết kế'
-            }] : [],
+            error_count: Number(row.ERROR_COUNT || 0),
+            error_types: {},
+            errors: [],
             groups: [],
             images: [],
             logs: [
