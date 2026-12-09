@@ -353,13 +353,15 @@ def extract_drawing_no_tier1(page):
 
     match = re.search(r"DRAWING\s*NO\.?([\s\S]+)", text, re.IGNORECASE) or re.search(
         r"BẢN\s*VẼ([\s\S]+)", text, re.IGNORECASE)
+    if not match:
+        match = re.search(r"^[ \t]*BV[ \t]*[:.\-]?[ \t]*([0-9]+)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
     if match:
         for line in match.group(1).split('\n'):
             line = line.strip()
             if line and not re.match(r'^(?:A[0-4]|TỶ|SCALE)', line, re.IGNORECASE):
                 clean_no = re.sub(r'[^\w\-]', '', line)
                 if clean_no and clean_no.upper() not in ["DRAWING", "NO"]:
-                    return clean_no
+                    return ut.numeric_drawing_number(clean_no) or clean_no
     return None
 
 
@@ -470,7 +472,7 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
 
             if task_type == "drawing_no":
                 outcome = "ok" if result_text else "empty"
-                return {"type": "drawing_no", "data": result_text}
+                return {"type": "drawing_no", "data": ut.numeric_drawing_number(result_text) or result_text}
 
             start_idx = min([i for i in [result_text.find(
                 '['), result_text.find('{')] if i >= 0] or [0])
