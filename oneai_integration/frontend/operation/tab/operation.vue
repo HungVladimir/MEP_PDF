@@ -93,16 +93,9 @@
                     Cancel
                 </el-button>
 
-                <el-button :size="buttonSize" class="btn-export" :loading="isDownloadingReports"
-                    :disabled="hasDrafts || (selectedRows.length > 0 && selectedCompletedKeyids.length === 0)"
-                    :title="selectedRows.length > 0
-                        ? (selectedCompletedKeyids.length > 0
-                            ? `Tải file .zip gồm ${selectedCompletedKeyids.length} báo cáo COMPLETED đã chọn`
-                            : 'Các dòng đang chọn chưa có báo cáo hoàn tất (COMPLETED)')
-                        : 'Tải file .zip toàn bộ báo cáo COMPLETED theo bộ lọc hiện tại'"
-                    @click="handleDownloadReports">
-                    <i class="bi bi-box-arrow-in-down me-1"></i>
-                    {{ selectedRows.length > 0 ? `Download Selected (${selectedCompletedKeyids.length})` : 'Download Reports' }}
+                <el-button :size="buttonSize" class="btn-export" :loading="isExportingTasks" :disabled="hasDrafts"
+                    title="Xuất các hồ sơ trên trang hiện tại" @click="handleExportTasks">
+                    <i class="bi bi-box-arrow-in-down me-1"></i> Export Excel
                 </el-button>
 
                 <!-- VẠCH NGĂN CÁCH NHẸ TRÁNH BẤM NHẦM NÚT XÓA -->
@@ -1552,70 +1545,46 @@ const handleDownloadFile = async (row) => {
     }
 }
 
-const isDownloadableReportRow = (row) => Boolean(row && !row.isNew && row.STATUS === 'COMPLETED' && row.RESULT_LINK && row.KEYID)
-
-const selectedCompletedKeyids = computed(() => {
-    const ids = new Set()
-    for (const row of selectedRows.value) {
-        if (isDownloadableReportRow(row)) ids.add(row.KEYID)
+const exportStatusLabels = { COMPLETED: 'Hoàn Tất', RUNNING: 'Đang Xử Lý', WAITING: 'Chờ Duyệt', CANCEL: 'Thất Bại' }
+const exportTaskRow = (row) => {
+    const completed = row.STATUS === 'COMPLETED'
+    const errors = Number(row.ERROR_COUNT || 0)
+    const result = completed ? (errors ? `Lệch ${errors} lỗi` : 'Khớp 100%') :
+        row.STATUS === 'RUNNING' ? 'Đang đối soát' : row.STATUS === 'CANCEL' ? 'Lỗi xử lý' : ''
+    return {
+        stt: row.STT ?? null,
+        keyid: row.KEYID,
+        task_name: row.TASK_NAME || '',
+        payment_month: row.PAYMENT_MONTH || '',
+        pic: row.PIC || '',
+        group_name: row.GROUP_NAME || '',
+        part_name: row.PART_NAME || '',
+        status: exportStatusLabels[row.STATUS] || row.STATUS || 'Mới',
+        result,
+        has_report: completed && Boolean(row.RESULT_LINK),
+        has_input: canDownloadInput(row),
     }
-    return [...ids]
-})
-
-const collectFilteredCompletedKeyids = async () => {
-    const filters = [selectedStatus.value || 'ALL', selectedMonth.value || 'ALL', appliedSearchKeyword]
-    const batchPageSize = 100
-    const count = await get_total_row(...filters)
-    const pageCount = Math.ceil(Number(count?.[0]?.TOTAL || 0) / batchPageSize)
-    const keyids = new Set()
-    for (let pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
-        const rows = await get_data_page(pageNumber, batchPageSize, ...filters)
-        for (const row of rows || []) {
-            if (!isDownloadableReportRow(row)) continue
-            const errorCount = Number(row.ERROR_COUNT || 0)
-            if (filters[0] === 'OK' && errorCount !== 0) continue
-            if (filters[0] === 'ERR' && errorCount <= 0) continue
-            keyids.add(row.KEYID)
-        }
-    }
-    return [...keyids]
 }
 
-const isDownloadingReports = ref(false)
-const handleDownloadReports = async () => {
-    if (isDownloadingReports.value || hasDrafts.value) return
-    const selectionMode = selectedRows.value.length > 0
-    if (selectionMode && selectedCompletedKeyids.value.length === 0) {
-        ElMessage.warning('Các dòng đang chọn chưa có báo cáo hoàn tất (COMPLETED).')
+const isExportingTasks = ref(false)
+const handleExportTasks = async () => {
+    if (isExportingTasks.value || hasDrafts.value) return
+    const rows = tableData.value.filter(row => row.KEYID && !row.isNew).map(exportTaskRow)
+    if (!rows.length) {
+        ElMessage.warning('Trang hiện tại không có hồ sơ để xuất Excel.')
         return
     }
-
-    isDownloadingReports.value = true
+    isExportingTasks.value = true
     try {
-        const keyids = selectionMode ? selectedCompletedKeyids.value : await collectFilteredCompletedKeyids()
-        if (!keyids.length) {
-            ElMessage.warning(selectionMode
-                ? 'Không có báo cáo hoàn tất trong các dòng đã chọn.'
-                : 'Không có báo cáo hoàn tất theo bộ lọc hiện tại.')
-            return
-        }
-
-        const res = await axios.post(`${FASTAPI_BASE_URL}/mep_payment/reports/batch`,
-            { keyids }, { responseType: 'blob' })
-        saveReportBlob(res.data, 'Bao_cao_MEP.zip')
-        const skipped = Number(res.headers['x-skipped-reports'] || 0)
-        const targetLabel = selectionMode ? ' đã chọn' : ''
-        if (skipped) {
-            ElMessage.warning(`Đã tải ${keyids.length - skipped} báo cáo${targetLabel}. ${skipped} hồ sơ không có file tải được.`)
-        } else {
-            ElMessage.success(`Đã tải ${keyids.length} báo cáo${targetLabel}.`)
-        }
+        const downloadBase = new URL(`${FASTAPI_BASE_URL}/mep_payment`, window.location.href).href
+        const res = await axios.post(`${downloadBase}/export_tasks`,
+            { rows, download_base: downloadBase }, { responseType: 'blob' })
+        saveReportBlob(res.data, 'Danh_sach_MEP.xlsx')
+        ElMessage.success(`Đã xuất ${rows.length} hồ sơ trên trang hiện tại.`)
     } catch (err) {
-        ElMessage.error(await reportDownloadError(err, selectionMode
-            ? 'Không thể tải các báo cáo đã chọn.'
-            : 'Không thể tải báo cáo theo bộ lọc.'))
+        ElMessage.error(await reportDownloadError(err, 'Không thể xuất danh sách hồ sơ.'))
     } finally {
-        isDownloadingReports.value = false
+        isExportingTasks.value = false
     }
 }
 

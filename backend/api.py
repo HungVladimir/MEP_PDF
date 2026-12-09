@@ -6,12 +6,15 @@ import time
 from contextlib import ExitStack
 from io import BytesIO
 from tempfile import TemporaryFile
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from pathlib import Path
 from zipfile import ZipFile
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
 import pandas as pd
@@ -88,6 +91,25 @@ class DeleteRowsRequest(BaseModel):
 
 class ReportBatchRequest(BaseModel):
     keyids: list[str]
+
+
+class ExportTaskRow(BaseModel):
+    keyid: str
+    stt: int | None = None
+    task_name: str = ""
+    payment_month: str = ""
+    pic: str = ""
+    group_name: str = ""
+    part_name: str = ""
+    status: str = ""
+    result: str = ""
+    has_report: bool = False
+    has_input: bool = False
+
+
+class ExportTasksRequest(BaseModel):
+    rows: list[ExportTaskRow]
+    download_base: str
 
 
 def check_user_permission(user_id: Optional[str] = None, roles: Optional[list] = None) -> dict:
@@ -465,6 +487,64 @@ async def upload_excel_task(
 
 REPORT_XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 INPUT_XLSM_TYPE = "application/vnd.ms-excel.sheet.macroEnabled.12"
+
+
+@app.post("/mep_payment/export_tasks")
+def export_tasks(req: ExportTasksRequest):
+    base = req.download_base.rstrip("/")
+    try:
+        parsed = urlsplit(base)
+        valid_base = (parsed.scheme in ("http", "https") and parsed.hostname
+                      and parsed.username is None and parsed.password is None
+                      and not parsed.query and not parsed.fragment
+                      and parsed.path.endswith("/mep_payment"))
+    except ValueError:
+        valid_base = False
+    if not valid_base or any(c.isspace() or ord(c) < 32 or c == "\\" for c in base):
+        raise HTTPException(status_code=400, detail="Địa chỉ tải tài liệu không hợp lệ.")
+    if not req.rows:
+        raise HTTPException(status_code=400, detail="Không có hồ sơ để xuất Excel.")
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Danh sách hồ sơ"
+    headers = ("STT", "Số WO", "Tên công việc", "Tháng KT", "Người phụ trách", "Group", "Part",
+               "Trạng thái", "Kết quả kiểm tra", "Chi tiết báo cáo", "Tài liệu đính kèm")
+    sheet.append(headers)
+    for column, width in enumerate((8, 20, 46, 13, 25, 18, 25, 17, 22, 22, 22), start=1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
+        heading = sheet.cell(1, column)
+        heading.font = Font(name="Arial", bold=True, color="FFFFFF")
+        heading.fill = PatternFill("solid", fgColor="24456E")
+    text_font = Font(name="Arial", size=10)
+    link_font = Font(name="Arial", size=10, color="0563C1", underline="single")
+    alignment = Alignment(vertical="center", wrap_text=True)
+
+    for number, row in enumerate(req.rows, start=1):
+        sheet.append((row.stt if row.stt is not None else number, row.keyid,
+                      row.task_name, row.payment_month, row.pic, row.group_name,
+                      row.part_name, row.status, row.result))
+        for cell in sheet[number + 1]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+            cell.font = text_font
+            cell.alignment = alignment
+        encoded_key = quote(row.keyid, safe="")
+        for column, available, label, route in (
+            (10, row.has_report, "Tải Báo Cáo", "reports"),
+            (11, row.has_input, "Tải tài liệu gốc", "inputs"),
+        ):
+            if available and encoded_key:
+                cell = sheet.cell(number + 1, column, label)
+                cell.hyperlink = f"{base}/{route}/{encoded_key}"
+                cell.font = link_font
+
+    sheet.freeze_panes = "C2"
+    sheet.auto_filter.ref = f"A1:K{sheet.max_row}"
+    with BytesIO() as output:
+        workbook.save(output)
+        return Response(output.getvalue(), media_type=REPORT_XLSX_TYPE,
+                        headers={"Content-Disposition": 'attachment; filename="Danh_sach_MEP.xlsx"'})
 
 
 def find_local_input(keyid, upload_id=None, filename=None):
