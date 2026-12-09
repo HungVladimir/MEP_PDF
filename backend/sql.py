@@ -31,26 +31,19 @@ def get_cur():
 # CÁC HÀM NGHIỆP VỤ THAO TÁC VỚI BẢNG LOCAL_AI.MEP_PAYMENT_ANALYSIS
 # ==============================================================================
 
-def check_keyid_exists(keyid: str) -> bool:
-    """Kiểm tra xem KEYID đã tồn tại trong bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS hay chưa."""
-    if not keyid or not str(keyid).strip():
-        return False
+def check_keyid_exists(keyid: str, exclude_keyid: Optional[str] = None) -> bool:
+    """Kiểm tra trùng WO sau khi bỏ khoảng trắng và chuẩn hóa chữ hoa."""
+    sql = """
+        SELECT COUNT(*) FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS
+        WHERE UPPER(TRIM(KEYID)) = UPPER(TRIM(:KEYID))
+          AND (:EXCLUDE_KEYID IS NULL OR KEYID <> :EXCLUDE_KEYID)
+    """
+    conn = get_cur()
     try:
-        sql = "SELECT COUNT(*) FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS WHERE KEYID = :KEYID"
-        cur = get_cur()
-        cursor = cur.cursor() if hasattr(cur, 'cursor') else cur
-        cursor.execute(sql, params={"KEYID": str(keyid).strip()})
-        res = cursor.fetchall() if hasattr(cursor, 'fetchall') else None
-        count = res[0][0] if res else 0
-        if hasattr(cursor, 'close') and cursor != cur:
-            try:
-                cursor.close()
-            except Exception:
-                pass
-        return count > 0
-    except Exception as e:
-        print(f"[Oracle DB Warning] check_keyid_exists: {e}")
-        return False
+        rows = conn.execute(sql=sql, params={"KEYID": keyid, "EXCLUDE_KEYID": exclude_keyid}, res=result_type.TUPLE)
+        return bool(rows and rows[0][0] > 0)
+    finally:
+        conn.close()
 
 # Bộ nhớ đệm RAM lưu tháng thanh toán theo KEYID để tránh gọi Oracle DB liên tục (Giảm 2-3s delay)
 _TASK_MONTH_CACHE: dict = {}

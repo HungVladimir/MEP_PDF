@@ -812,25 +812,23 @@ async def save_rows(req: SaveRowsRequest):
             detail="Bạn không có quyền chỉnh sửa hoặc lưu dữ liệu MEP. Vui lòng liên hệ Quản trị viên."
         )
 
-    # Kiểm tra nếu là dòng mới thêm (isNew) mà KEYID đã tồn tại trong DB -> Báo lỗi trùng
-    for r in req.rows:
-        if r.get("isNew"):
-            keyid = str(r.get("KEYID", "")).strip()
-            if keyid and check_keyid_exists(keyid):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Số công việc (KEYID) '{keyid}' đã tồn tại trong Database! Không thể thêm trùng."
-                )
-        elif r.get("OLD_KEYID"):
-            old_k = str(r.get("OLD_KEYID")).strip()
-            new_k = str(r.get("KEYID", "")).strip()
-            if old_k and new_k and old_k != new_k and check_keyid_exists(new_k):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Số công việc mới '{new_k}' đã tồn tại trong Database! Không thể đổi sang mã này."
-                )
-
     try:
+        seen_keyids = set()
+        for r in req.rows:
+            keyid = str(r.get("KEYID") or "").strip()
+            if not keyid:
+                raise HTTPException(status_code=400, detail="Vui lòng nhập số WO trước khi lưu.")
+            normalized = keyid.upper()
+            if normalized in seen_keyids:
+                raise HTTPException(status_code=409, detail=f"Số WO '{keyid}' bị trùng trong danh sách lưu.")
+            seen_keyids.add(normalized)
+
+        for r in req.rows:
+            keyid = str(r["KEYID"]).strip()
+            old_keyid = None if r.get("isNew") else str(r.get("OLD_KEYID") or r.get("old_keyid") or keyid).strip()
+            if old_keyid != keyid and check_keyid_exists(keyid, exclude_keyid=old_keyid):
+                raise HTTPException(status_code=409, detail=f"Số WO '{keyid}' đã tồn tại trong Database.")
+
         print(
             f"📥 [FastAPI Worker] Nhận yêu cầu /save_rows ({len(req.rows)} dòng): {req.rows}")
 
@@ -870,6 +868,8 @@ async def save_rows(req: SaveRowsRequest):
     except HTTPException:
         raise
     except Exception as e:
+        if "ORA-00001" in str(e):
+            raise HTTPException(status_code=409, detail="Số WO đã tồn tại. Vui lòng kiểm tra lại danh sách hồ sơ.") from e
         print(f"❌ [FastAPI Worker Error] save_rows: {e}")
         raise HTTPException(
             status_code=500, detail=f"Lỗi khi lưu vào Database: {str(e)}")
