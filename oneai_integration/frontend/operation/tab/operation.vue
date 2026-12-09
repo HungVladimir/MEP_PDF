@@ -462,8 +462,10 @@
                     <!-- ================================================================= -->
                     <el-tab-pane name="drawings" lazy>
                         <template #label>
-                            <span><i class="bi bi-diagram-3 me-1"></i> Đối Chiếu Theo Bản Vẽ ({{
-                                currentDetail.groups?.filter(g => !g.group_kind || g.group_kind === 'drawing').length || 0 }})</span>
+                            <span>
+                                <i class="bi bi-diagram-3 me-1"></i> Đối Chiếu Theo Bản Vẽ<span
+                                    v-if="currentDetail.detail_available"> ({{ drawingGroupCount }} bản vẽ)</span>
+                            </span>
                         </template>
                         <div v-if="!currentDetail.groups || currentDetail.groups.length === 0"
                             class="p-4 text-center text-muted">
@@ -1183,6 +1185,10 @@ const openDetailModal = async (row) => {
         detailLoading.value = false
     }
 }
+
+const drawingGroupCount = computed(() =>
+    (currentDetail.value?.groups ?? []).filter(group => !group.group_kind || group.group_kind === 'drawing').length
+)
 
 const errorTypeEntries = computed(() => {
     const et = currentDetail.value?.error_types
