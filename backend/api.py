@@ -20,14 +20,15 @@ from starlette.background import BackgroundTask
 import pandas as pd
 
 from typing import Optional
+from uuid import uuid4
 import config
 from engine import run_mep_pipeline
 from sql import (
     update_task_status, update_review_decision, batch_upsert_tasks,
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
-    clear_task_month, get_task_input, get_task_location, get_task_status, get_task_report_link
+    clear_task_month, get_task_input, get_task_location, get_task_report_link
 )
-from minio_storage import minio_storage, MEP_PAYMENT_MINIO__PREFIX
+from minio_storage import minio_storage
 from detail_builder import safe_id
 
 app = FastAPI(title="MEP Payment AI Worker Service", version="2.0")
@@ -260,7 +261,8 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
             csv_gatepass_dir=str(csv_gatepass),
             skip_existing=False,
             status_callback=on_pipeline_progress,
-            evidence_dir=str(evidence_dir)
+            evidence_dir=str(evidence_dir),
+            report_filename=f"mep_{uuid4().hex}_Report.xlsx"
         )
 
         file_name = Path(final_excel_path).name
@@ -574,6 +576,25 @@ def find_local_input(keyid, upload_id=None, filename=None):
         return next(iter(newest_files))
 
 
+def task_session_dirs(root, keyid):
+    prefix = f"session_{safe_id(keyid)}_"
+    if root.is_dir():
+        root_path = root.resolve()
+        for path in root.iterdir():
+            if (path.name.startswith(prefix) and path.name[len(prefix):].isdecimal()
+                    and path.is_dir() and not path.is_symlink() and path.resolve().parent == root_path):
+                yield path
+
+
+def parse_input_ref(input_ref):
+    if not input_ref:
+        return None, None
+    upload_id, _, filename = input_ref.partition("/")
+    if not upload_id.isdecimal() or not valid_input_filename(filename):
+        raise HTTPException(status_code=404, detail="Không tìm thấy file gốc của hồ sơ.")
+    return upload_id, filename
+
+
 @app.get("/mep_payment/inputs/{keyid}")
 def download_task_input(keyid: str):
     keyid = keyid.strip()
@@ -582,12 +603,7 @@ def download_task_input(keyid: str):
         raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ.")
 
     month, input_ref = task
-    filename = None
-    upload_id = None
-    if input_ref:
-        upload_id, _, filename = input_ref.partition("/")
-        if not upload_id.isdecimal() or not valid_input_filename(filename):
-            raise HTTPException(status_code=404, detail="Không tìm thấy file gốc của hồ sơ.")
+    upload_id, filename = parse_input_ref(input_ref)
 
     path = find_local_input(keyid, upload_id, filename)
     if path is not None:
@@ -897,51 +913,52 @@ async def delete_rows_endpoint(req: DeleteRowsRequest):
         )
 
     try:
-        # 1. Thu thập tháng của từng task trước khi xóa khỏi DB
-        task_months = {}
-        for kid in req.keyids:
-            task_months[kid] = get_task_payment_month(kid)
+        task_reports = {}
+        for kid in dict.fromkeys(str(keyid).strip() for keyid in req.keyids if str(keyid).strip()):
+            link, month, unique_link = get_task_report_link(kid)
+            if not unique_link and not link:
+                continue
+            filename = link.removeprefix("/mep_payment/files/") if unique_link and link else ""
+            try:
+                validate_report_filename(filename)
+            except HTTPException:
+                filename = None
+            task_reports[kid] = (month, filename)
 
         # 2. Xóa bản ghi trong Database Oracle
         count = delete_tasks(req.keyids)
 
         # 3. Dọn dẹp triệt để trên MinIO Storage
         if minio_storage.is_available():
-            for kid in req.keyids:
+            for kid, (month, filename) in task_reports.items():
                 try:
-                    m = task_months.get(kid)
-                    deleted_minio_count = minio_storage.remove_task_objects(kid, month=m)
+                    deleted_minio_count = minio_storage.remove_task_objects(kid, month=month, report_filename=filename)
                     if deleted_minio_count > 0:
                         print(
-                            f"🗑️ [MinIO Cleanup] Đã xóa {deleted_minio_count} objects trên MinIO cho KEYID={kid} (Tháng {m or 'ALL'})")
+                            f"🗑️ [MinIO Cleanup] Đã xóa {deleted_minio_count} objects trên MinIO cho KEYID={kid}")
                 except Exception as m_del_err:
                     print(f"⚠️ [MinIO Cleanup Warning] {m_del_err}")
 
         # 4. Dọn dẹp triệt để trên đĩa cứng cục bộ (Local Disk)
-        for kid in req.keyids:
-            safe_k = safe_id(kid)
-            # 4.1 Xóa file Excel / ZIP / JSON trong FINAL_REPORT_DIR
-            if FINAL_REPORT_DIR.exists():
-                for f in list(FINAL_REPORT_DIR.glob(f"*{safe_k}*")):
+        for kid, (_, filename) in task_reports.items():
+            clear_task_month(kid)
+            names = [f"{safe_id(kid)}_detail.json"]
+            if filename:
+                names.append(filename)
+            for name in names:
+                try:
+                    (FINAL_REPORT_DIR / name).unlink(missing_ok=True)
+                except OSError as exc:
+                    print(f"⚠️ [Disk Cleanup] Không thể dọn {name}: {exc}")
+
+            for root in dict.fromkeys((PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR)):
+                for session in task_session_dirs(root, kid):
                     try:
-                        if f.is_file():
-                            f.unlink(missing_ok=True)
-                            print(f"🗑️ [Disk Cleanup] Đã xóa file báo cáo local: {f.name}")
-                    except Exception:
-                        pass
+                        shutil.rmtree(session)
+                    except OSError as exc:
+                        print(f"⚠️ [Disk Cleanup] Không thể dọn {session.name}: {exc}")
 
-            # 4.2 Xóa thư mục session trong PROJECT_STORAGE_DIR và PRIVATE_EXCEL_DIR
-            for root in [PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR]:
-                if root.exists():
-                    for s_dir in list(root.glob(f"*session_{safe_k}*")):
-                        try:
-                            if s_dir.is_dir():
-                                shutil.rmtree(s_dir, ignore_errors=True)
-                                print(f"🗑️ [Disk Cleanup] Đã xóa thư mục session: {s_dir.name}")
-                        except Exception:
-                            pass
-
-        return {"status": "ok", "message": f"Đã xóa thành công {count} bản ghi và toàn bộ file báo cáo liên quan."}
+        return {"status": "ok", "message": f"Đã xóa thành công {count} bản ghi."}
     except Exception as e:
         raise HTTPException(
             status_code=500, detail=f"Lỗi khi xóa trong Database: {str(e)}")
@@ -990,22 +1007,17 @@ async def get_task_detail(
         if month:
             cache_task_month(keyid, month)
 
-        # Tự động đồng bộ số lỗi vào Oracle DB nếu có sự lệch số giữa DB và chi tiết bóc tách
         def _prepare_detail(detail_obj):
-            if detail_obj and detail_obj.get("detail_available", True) and "error_count" in detail_obj:
-                try:
-                    true_cnt = int(detail_obj["error_count"])
-                    if error_count is not None and int(error_count or 0) != true_cnt:
-                        from sql import update_task_error_count
-                        update_task_error_count(keyid, true_cnt)
-                        print(f"🔄 [Auto-sync Error Count] Đã tự động đồng bộ ERROR_COUNT {error_count} -> {true_cnt} cho {keyid}")
-                except Exception as sync_e:
-                    print(f"⚠️ [Auto-sync Warning] {sync_e}")
             if detail_obj and detail_obj.get("keyid") != keyid:
                 detail_obj["keyid"] = keyid
                 for image in detail_obj.get("images", []):
                     image["url"] = f"/mep_payment/image/{quote(keyid, safe='')}/{quote(image['name'], safe='')}"
             return detail_obj
+
+        def _usable_cache(detail_obj):
+            return detail_obj.get("grouping_version") == DETAIL_GROUPING_VERSION and (
+                status != "COMPLETED" or {"total_codes", "matched_codes"} <= detail_obj.keys()
+            )
 
         # 2. Ưu tiên kiểm tra nhanh file cache JSON trên Local Disk (0.5ms)
         cache_json_path = FINAL_REPORT_DIR / f"{safe_key}_detail.json"
@@ -1013,7 +1025,7 @@ async def get_task_detail(
             try:
                 with open(cache_json_path, "r", encoding="utf-8") as f:
                     cached_data = json.load(f)
-                    if cached_data.get("grouping_version") == DETAIL_GROUPING_VERSION:
+                    if _usable_cache(cached_data):
                         return _prepare_detail(cached_data)
                     old_detail = cached_data
             except Exception:
@@ -1028,9 +1040,9 @@ async def get_task_detail(
                 if data_bytes:
                     try:
                         cached_data = json.loads(data_bytes.decode('utf-8'))
-                        if cached_data.get("grouping_version") == DETAIL_GROUPING_VERSION:
+                        if _usable_cache(cached_data):
                             return _prepare_detail(cached_data)
-                        if not old_detail:
+                        if not old_detail or old_detail.get("grouping_version") != DETAIL_GROUPING_VERSION:
                             old_detail = cached_data
                     except Exception as e:
                         print(f"⚠️ [MinIO Cache] Lỗi đọc JSON cache cho KEYID={keyid}: {e}")
@@ -1039,11 +1051,8 @@ async def get_task_detail(
         if status == "COMPLETED" or old_detail:
             try:
                 _, report_stream, report_path = resolve_excel_report(keyid)
-                prefix = f"session_{safe_key}_"
-                sessions = [path for path in PROJECT_STORAGE_DIR.iterdir()
-                            if path.is_dir() and path.name.startswith(prefix)
-                            and path.name[len(prefix):].isdigit()]
-                session = max(sessions, key=lambda path: path.stat().st_mtime, default=None)
+                session = max(task_session_dirs(PROJECT_STORAGE_DIR, keyid),
+                              key=lambda path: path.stat().st_mtime, default=None)
                 logs = old_detail.get("logs")
                 if report_stream is None:
                     detail = parse_excel_report_to_detail(report_path, keyid, session, logs=logs)
@@ -1067,6 +1076,8 @@ async def get_task_detail(
                 if report_error.status_code != 404:
                     raise
 
+        if old_detail.get("grouping_version") == DETAIL_GROUPING_VERSION:
+            return _prepare_detail(old_detail)
         return build_unavailable_task_detail(keyid, status, int(error_count or 0), reason)
     except Exception as e:
         print(f"❌ [FastAPI Error] get_task_detail: {e}")
@@ -1078,21 +1089,20 @@ async def get_task_detail(
 async def get_task_image(keyid: str, filename: str, month: Optional[str] = None):
     """Phục vụ ảnh bản vẽ / ảnh bằng chứng đối soát siêu tốc (Ưu tiên SSD Local < 1ms, MinIO O(1))."""
     try:
-        from detail_builder import safe_id
-        safe_key = safe_id(keyid)
         ext = Path(filename).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg") or any(ch in filename for ch in "/\\:"):
+            raise HTTPException(status_code=404, detail="Không tìm thấy file ảnh bản vẽ.")
         media_type = "image/png" if ext == ".png" else "image/jpeg"
 
         # 1. Ưu tiên kiểm tra nhanh trên Local Disk (cực nhanh, 0ms, không tốn tài nguyên mạng)
-        search_roots = [PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR]
-        for root in search_roots:
-            if root.exists():
-                for s_dir in root.glob(f"*session_{safe_key}*"):
-                    for sub in ["", "evidence_images", "drawings", "pages"]:
-                        target = (s_dir / sub /
-                                  filename) if sub else (s_dir / filename)
-                        if target.exists() and target.is_file():
-                            return FileResponse(str(target), media_type=media_type)
+        for root in dict.fromkeys((PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR)):
+            sessions = sorted(task_session_dirs(root, keyid), key=lambda path: path.stat().st_mtime, reverse=True)
+            for session in sessions:
+                session_path = session.resolve()
+                for sub in ("", "evidence_images", "drawings", "pages"):
+                    target = session / sub / filename
+                    if target.is_file() and target.resolve().is_relative_to(session_path):
+                        return FileResponse(str(target), media_type=media_type)
 
         # 2. Nếu local không có, tải từ MinIO Storage (lấy month từ RAM cache, tuyệt đối không kết nối Oracle DB)
         if minio_storage.is_available():
@@ -1140,31 +1150,20 @@ async def rerun_task_endpoint(
         )
 
     try:
-        current_status = get_task_status(keyid)
-        if current_status == "RUNNING":
+        keyid = keyid.strip()
+        _, current_status = get_task_location(keyid)
+        if str(current_status).strip().upper() == "RUNNING":
             raise HTTPException(
                 status_code=409,
                 detail=f"Hồ sơ [{keyid}] đang chạy đối soát! Vui lòng không kích hoạt chạy lại."
             )
 
-        from detail_builder import safe_id
-        safe_key = safe_id(keyid)
-
-        # 1. Tìm file Excel trong các phiên làm việc cũ (tìm cả trong PRIVATE_EXCEL_DIR và PROJECT_STORAGE_DIR)
-        search_roots = [PRIVATE_EXCEL_DIR, PROJECT_STORAGE_DIR]
-        sess_candidates = []
-        for root in search_roots:
-            if root.exists():
-                sess_candidates.extend(root.glob(f"*session_{safe_key}*"))
-        sess_candidates = sorted(
-            sess_candidates, key=os.path.getmtime, reverse=True)
-
-        excel_path = None
-        for s_dir in sess_candidates:
-            excels = list(s_dir.glob("*.xlsx")) + list(s_dir.glob("*.xlsm"))
-            if excels:
-                excel_path = excels[0]
-                break
+        task = get_task_input(keyid)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ.")
+        task_month, input_ref = task
+        upload_id, filename = parse_input_ref(input_ref)
+        excel_path = find_local_input(keyid, upload_id, filename)
 
         if not excel_path:
             raise HTTPException(
@@ -1176,7 +1175,7 @@ async def rerun_task_endpoint(
             f"🔄 [RERUN] Bắt đầu kích hoạt chạy lại AI cho KEYID={keyid} với file {excel_path.name}")
 
         # Tạo project_session_dir mới để lưu ảnh và log mới
-        new_session_name = f"session_{safe_key}_{int(time.time())}"
+        new_session_name = f"session_{safe_id(keyid)}_{time.time_ns()}"
         project_session_dir = PROJECT_STORAGE_DIR / new_session_name
         project_session_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1187,7 +1186,7 @@ async def rerun_task_endpoint(
             progress=5,
             pic=uploader_name
         )
-        task_month = get_task_payment_month(keyid) or time.strftime("%Y-%m")
+        task_month = task_month or time.strftime("%Y-%m")
         background_tasks.add_task(
             run_ai_task_background, keyid, project_session_dir, str(excel_path), task_month)
 

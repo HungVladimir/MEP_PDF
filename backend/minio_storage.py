@@ -2,6 +2,7 @@ import os
 import io
 import time
 import mimetypes
+import re
 from pathlib import Path
 from typing import Optional, Generator, Union
 from dotenv import load_dotenv, find_dotenv
@@ -226,45 +227,34 @@ class MinioStorageManager:
             print(f"⚠️ [MinIO Remove Prefix Warning] Thất bại khi xóa prefix {prefix}: {exc}")
             return 0
 
-    def remove_task_objects(self, keyid: str, month: Optional[str] = None) -> int:
+    def remove_task_objects(self, keyid: str, month: Optional[str] = None, report_filename: Optional[str] = None) -> int:
         """
         Xóa các object nằm trong cấu trúc lưu trữ của đúng hồ sơ.
         """
         if not self.is_available() or not keyid:
             return 0
 
-        safe_key = str(keyid).replace('/', '_').replace('\\', '_').replace(':', '_').strip()
+        root = f"{MEP_PAYMENT_MINIO__PREFIX}/"
+        flat_prefix = self.get_obj_key(keyid, "", "")
+        month_prefix = self.get_obj_key(keyid, "", "", month=month)
+        safe_key = flat_prefix.removeprefix(root).rstrip("/")
+        sections = {"inputs", "reports", "images", "cache"}
+        legacy_report = f"{root}reports/{report_filename}" if report_filename else None
         total_deleted = 0
 
-        # 1. Xóa theo cấu trúc mới có month
-        if month:
-            safe_month = str(month).replace('/', '_').replace('\\', '_').strip()
-            prefix_month = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_month}/{safe_key}/"
-            total_deleted += self.remove_prefix(prefix_month)
-
-        # 2. Xóa theo cấu trúc phẳng cũ
-        prefix_flat = f"{MEP_PAYMENT_MINIO__PREFIX}/{safe_key}/"
-        total_deleted += self.remove_prefix(prefix_flat)
-
-        # 3. Quét kiểm tra toàn bộ prefix mep_payment/ để dọn sạch mọi object sót lại
         try:
-            all_objs = self.client.list_objects(self.bucket_name, prefix=f"{MEP_PAYMENT_MINIO__PREFIX}/", recursive=True)
+            all_objs = self.client.list_objects(self.bucket_name, prefix=root, recursive=True)
             for obj in all_objs:
                 obj_name = obj.object_name
-                # Xóa object nằm trong folder của task
-                if f"/{safe_key}/" in obj_name:
-                    try:
-                        self.client.remove_object(self.bucket_name, obj_name)
-                        total_deleted += 1
-                    except Exception:
-                        pass
-                # Xóa file mồ côi trong mep_payment/reports/ có chứa mã WO
-                elif obj_name.startswith(f"{MEP_PAYMENT_MINIO__PREFIX}/reports/") and safe_key in obj_name:
-                    try:
-                        self.client.remove_object(self.bucket_name, obj_name)
-                        total_deleted += 1
-                    except Exception:
-                        pass
+                parts = obj_name.removeprefix(root).split("/")
+                own_prefix = any(obj_name.startswith(prefix) and
+                                 obj_name[len(prefix):].split("/", 1)[0] in sections
+                                 for prefix in (flat_prefix, month_prefix))
+                old_month = len(parts) >= 4 and re.fullmatch(r"[0-9]{4}-[0-9]{2}", parts[0]) and (
+                    parts[1] == safe_key and parts[2] in sections
+                )
+                if own_prefix or old_month or obj_name == legacy_report:
+                    total_deleted += self.remove_object(obj_name)
         except Exception as exc:
             print(f"⚠️ [MinIO Cleanup Warning] Quét dọn MinIO cho {safe_key}: {exc}")
 

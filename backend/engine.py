@@ -236,7 +236,8 @@ def run_mep_pipeline(
     skip_existing=False,    # Cờ: Có dùng lại CSV cũ để chạy cho nhanh không?
     # Hàm gọi ngược (Callback) đẩy % lên thanh Loading của Web
     status_callback=None,
-    evidence_dir=None       # Thư mục lưu ảnh trích xuất / bằng chứng đối soát
+    evidence_dir=None,      # Thư mục lưu ảnh trích xuất / bằng chứng đối soát
+    report_filename=None
 ):
     """
     Quy trình End-to-End:
@@ -339,11 +340,13 @@ def run_mep_pipeline(
             "BƯỚC 4/4: Đang đối soát 2 Vòng và tô màu báo cáo...", 0.85)
 
         # Đặt tên file báo cáo kết quả theo đúng tên file Excel Vendor upload lên
-        vendor_stem = os.path.splitext(os.path.basename(vendor_excel_path))[
-            0] if vendor_excel_path else first_pdf_name
-        base_output_path = os.path.join(
-            output_dir, f"{vendor_stem}_Report.xlsx")
-        final_excel_path = excel_reconciler.get_unique_path(base_output_path)
+        if report_filename:
+            final_excel_path = os.path.join(output_dir, report_filename)
+        else:
+            vendor_stem = os.path.splitext(os.path.basename(vendor_excel_path))[
+                0] if vendor_excel_path else first_pdf_name
+            base_output_path = os.path.join(output_dir, f"{vendor_stem}_Report.xlsx")
+            final_excel_path = excel_reconciler.get_unique_path(base_output_path)
 
         excel_reconciler.reconcile_and_highlight(
             df_ai=df_formatted,

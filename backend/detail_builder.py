@@ -179,6 +179,7 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
     drawing_groups = []
     drawing_names = []
     total_items = 0
+    checked_codes = set()
     target_s1 = None
     xl = None
     drawing_rows = {}
@@ -225,6 +226,7 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
 
             note_col = next((c for c in df_s1.columns if 'note' in str(c).lower() or 'ghi chú' in str(c).lower()), None)
             code_col = next((c for c in df_s1.columns if ('sdac' in str(c).lower() and 'nhân công' not in str(c).lower() and 'labor' not in str(c).lower()) or ('mã' in str(c).lower() and 'nhân công' not in str(c).lower())), df_s1.columns[0])
+            checked_codes.update(df_s1[code_col].dropna().astype(str).str.strip().str.upper())
             name_col = next((c for c in df_s1.columns if 'description' in str(c).lower() or 'tên vật tư' in str(c).lower() or 'ten vat tu' in str(c).lower() or str(c).strip().lower() == 'tên'), None)
             spec_col = next((c for c in df_s1.columns if 'specification' in str(c).lower() or 'quy cách' in str(c).lower()), None)
             unit_col = next((c for c in df_s1.columns if str(c).strip().lower() in ('unit', 'đơn vị', 'dvt') or 'đơn vị' in str(c).lower()), None)
@@ -406,23 +408,26 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
 
             # Chỉ thêm các dòng khớp ở đây. Dòng lỗi lấy trực tiếp từ danh sách lỗi của hồ sơ.
             error_cells = {(str(error["dwg"]).strip().casefold(), error["cell"]) for error in error_items}
+            codes = df_s1[code_col].to_dict()
+            names = df_s1[name_col].to_dict() if name_col else codes
+            units = df_s1[unit_col].to_dict() if unit_col else {}
             for d in drawing_names:
                 drawing = str(d).strip()
                 drawing_key = drawing.casefold()
                 dwg_rows = drawing_rows.setdefault(("drawing", drawing_key), (drawing, []))[1]
-                for idx, row in df_s1.iterrows():
+                for idx, raw_qty in df_s1[d].items():
                     cell = f"Row {idx + 2}"
                     if (drawing_key, cell) in error_cells or ("chung", cell) in error_cells:
                         continue
                     try:
-                        value = float(str(row.get(d)).replace(',', '').strip())
+                        value = float(str(raw_qty).replace(',', '').strip())
                     except ValueError:
                         continue
                     if pd.isna(value) or value == 0:
                         continue
-                    code = str(row.get(code_col, "")).strip()
-                    name = str(row.get(name_col, code)).strip() if name_col else code
-                    unit = str(row.get(unit_col, "")).strip() if unit_col else ""
+                    code = str(codes[idx]).strip()
+                    name = str(names[idx]).strip()
+                    unit = str(units.get(idx, "")).strip()
                     qty = f"{value:g}"
                     dwg_rows.append({
                         "code": code, "name": code if not name or name.lower() == 'nan' else name,
@@ -448,6 +453,8 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                 return None
 
             col_code = find_s2_col(['sdac', 'mã vật tư', 'ma vat tu', 'code', 'item code'])
+            if col_code:
+                checked_codes.update(df_s2[col_code].dropna().astype(str).str.strip().str.upper())
             col_desc = find_s2_col(['description', 'tên vật tư', 'ten vat tu', 'diễn giải', 'vật tư'])
             col_spec = find_s2_col(['specification', 'quy cách', 'quy cach'])
             col_unit = find_s2_col(['unit', 'đvt', 'dvt', 'đơn vị'])
@@ -572,7 +579,11 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
         ]
 
     matched_items = max(0, total_items - len(error_items))
-    match_rate_pct = round((matched_items / total_items) * 100, 1) if total_items > 0 else 100.0
+    checked_codes.discard("")
+    failed_codes = {str(error["code"]).strip().upper() for error in error_items}
+    total_codes = len(checked_codes)
+    matched_codes = len(checked_codes - failed_codes)
+    match_rate_pct = round((matched_codes / total_codes) * 100, 1) if total_codes else 100.0
 
     detail = {
         "keyid": keyid,
@@ -583,6 +594,8 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
         "drawings_count": len(drawing_names) or 1,
         "total_items": total_items,
         "matched_items": matched_items,
+        "total_codes": total_codes,
+        "matched_codes": matched_codes,
         "match_rate": f"{match_rate_pct}%",
         "sheet": target_s1 or "1. Đối Soát Bản Vẽ",
         "errors": error_items,

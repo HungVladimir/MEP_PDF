@@ -361,7 +361,7 @@
                             :class="matchRate.isOk ? 'text-success' : (matchRate.isWarn ? 'text-warning' : 'text-danger')">
                             {{ matchRate.text }}
                         </b>
-                        <span :title="`Khớp ${matchRate.countText} dòng vật tư`">Tỷ lệ đạt chuẩn ({{ matchRate.countText
+                        <span :title="matchRate.description">Tỷ lệ đạt chuẩn ({{ matchRate.countText
                             }})</span>
                     </div>
                 </div>
@@ -1152,6 +1152,8 @@ const openDetailModal = async (row) => {
             drawings_count: Number(data.drawings_count ?? 1),
             total_items: Number(data.total_items ?? 0),
             matched_items: Number(data.matched_items ?? (Math.max(0, Number(data.total_items ?? 0) - Number(data.error_count ?? row.ERROR_COUNT ?? 0)))),
+            total_codes: data.total_codes == null ? null : Number(data.total_codes),
+            matched_codes: data.matched_codes == null ? null : Number(data.matched_codes),
             match_rate: data.match_rate || '',
             sheet: data.sheet || '1. Đối Soát Bản Vẽ',
             errors: Array.isArray(data.errors) ? data.errors : [],
@@ -1204,19 +1206,21 @@ const errorTypeEntries = computed(() => {
 
 // Tỷ lệ chuẩn xác (% Khớp) của toàn bộ hồ sơ nghiệm thu
 const matchRate = computed(() => {
-    const total = Number(currentDetail.value?.total_items || 0)
-    const errs = Number(currentDetail.value?.error_count || 0)
+    const detail = currentDetail.value
+    const hasCodeTotals = detail?.total_codes != null && detail?.matched_codes != null
+    const total = hasCodeTotals ? detail.total_codes : Number(detail?.total_items || 0)
     if (total <= 0) {
         return {
             percent: 100,
             text: '100%',
             countText: '0/0',
+            description: 'Chưa có mã SDAC để tính tỷ lệ',
             isOk: true,
             isWarn: false,
             isErr: false
         }
     }
-    const matched = Math.max(0, total - errs)
+    const matched = hasCodeTotals ? detail.matched_codes : Number(detail?.matched_items || 0)
     const pct = Math.max(0, Math.min(100, Math.round((matched / total) * 1000) / 10))
     const isOk = pct >= 100
     const isWarn = pct >= 80 && pct < 100
@@ -1226,6 +1230,7 @@ const matchRate = computed(() => {
         percent: pct,
         text: `${pct}%`,
         countText: `${matched}/${total}`,
+        description: `Khớp ${matched}/${total} ${hasCodeTotals ? 'mã SDAC' : 'dòng vật tư'}`,
         isOk,
         isWarn,
         isErr

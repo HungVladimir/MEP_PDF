@@ -159,20 +159,6 @@ def get_task_input(keyid: str):
         conn.close()
 
 
-def update_task_error_count(keyid: str, error_count: int):
-    conn = get_cur()
-    try:
-        conn.execute(
-            "UPDATE LOCAL_AI.MEP_PAYMENT_ANALYSIS SET ERROR_COUNT = :ERROR_COUNT WHERE KEYID = :KEYID",
-            params={"ERROR_COUNT": error_count, "KEYID": keyid},
-        )
-        commit = getattr(conn, 'commit', None) or getattr(getattr(conn, 'connection', None), 'commit', None)
-        if commit:
-            commit()
-    finally:
-        conn.close()
-
-
 def insert_task(cur, r: dict):
     """Thêm 1 dòng mới vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Chỉ INSERT)."""
     sql = """
@@ -292,6 +278,7 @@ def delete_tasks(keyids: list) -> int:
 
 def update_task_status(keyid: str, status: str, error_count: int = 0, result_link: str = None, reason: str = "", progress: int = None, pic: str = None, input_file_ref: str = None):
     """Cập nhật trạng thái tiến độ vào bảng LOCAL_AI.MEP_PAYMENT_ANALYSIS (Hỗ trợ tự động cập nhật PIC/Người upload)."""
+    cur = None
     try:
         progress_sql = "PROGRESS = :PROGRESS," if progress is not None else ""
         pic_sql = "PIC = :PIC, REVIEW_BY = :PIC," if pic else ""
@@ -324,23 +311,17 @@ def update_task_status(keyid: str, status: str, error_count: int = 0, result_lin
             params["INPUT_FILE_REF"] = input_file_ref
         cur = get_cur()
         cur.execute(sql, params=params)
-        if hasattr(cur, 'commit'):
-            cur.commit()
-        if hasattr(cur, 'connection') and hasattr(cur.connection, 'commit'):
-            try:
-                cur.connection.commit()
-            except Exception:
-                pass
-        if hasattr(cur, 'connection') and hasattr(cur.connection, 'commit'):
-            try:
-                cur.connection.commit()
-            except Exception:
-                pass
+        commit = getattr(cur, 'commit', None) or getattr(getattr(cur, 'connection', None), 'commit', None)
+        if commit:
+            commit()
         print(
             f"[Oracle DB] Da cap nhat KEYID={keyid} -> STATUS={status}, PROGRESS={progress}%")
     except Exception as e:
         print(f"[Oracle DB Error] update_task_status: {e}")
         raise
+    finally:
+        if cur is not None:
+            cur.close()
 
 
 def update_review_decision(keyid: str, decision: str, note: str, reviewer: str):

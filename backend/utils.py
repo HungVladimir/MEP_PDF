@@ -21,9 +21,9 @@ def clean_vietnamese_filename(text):
 
 
 def numeric_drawing_number(value):
-    """Lấy số bản vẽ dạng 1, 01, Bản vẽ 1 hoặc BV01."""
+    """Lấy số bản vẽ dạng 1, 01, Bản vẽ -1 hoặc BV01."""
     text = unicodedata.normalize("NFC", str(value)).strip()
-    match = re.fullmatch(r"(?:(?:BẢN\s*VẼ|BV)\s*[:.\-]?\s*)?([0-9]+)", text, re.IGNORECASE)
+    match = re.fullmatch(r"(?:(?:BẢN\s*VẼ|BV)\s*[:.\-]?\s*|-\s*)?([0-9]+)", text, re.IGNORECASE)
     if not match:
         return None
     number = match[1]
