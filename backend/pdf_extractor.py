@@ -58,8 +58,15 @@ def _score_horizontal_lines(img):
 
 
 def _render_bbox_to_cv2(page, rect, dpi=250):
-    """Hàm phụ trợ: Cắt và render một vùng Rect trên PDF sang ảnh OpenCV BGR."""
-    pix = page.get_pixmap(clip=rect, dpi=dpi)
+    """Render vùng ảnh nhúng từ tọa độ chưa xoay sang ảnh BGR."""
+    clip = (rect * page.rotation_matrix) & page.rect
+    if clip.is_empty:
+        return None
+
+    pix = page.get_pixmap(clip=clip, dpi=dpi)
+    if pix.width == 0 or pix.height == 0:
+        return None
+
     img_np = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
         pix.height, pix.width, pix.n)
     return cv2.cvtColor(img_np, cv2.COLOR_RGBA2BGR) if pix.n == 4 else cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
@@ -83,7 +90,7 @@ def extract_table_from_embedded_image(doc, page):
         rect = fitz.Rect(bbox)
         if rect.width >= 50 and rect.height >= 50 and (rect.width * rect.height) / page_area <= 0.8:
             img_fast = _render_bbox_to_cv2(page, rect, dpi=250)
-            if _score_horizontal_lines(img_fast) >= 1000:
+            if img_fast is not None and _score_horizontal_lines(img_fast) >= 1000:
                 print(
                     "   ✅ Kích hoạt Case 1 (Fast-Mode image[1]): Đã bắt được bảng OLE!")
                 return [img_fast]
@@ -102,6 +109,8 @@ def extract_table_from_embedded_image(doc, page):
             continue
 
         img = _render_bbox_to_cv2(page, rect, dpi=250)
+        if img is None:
+            continue
         score = _score_horizontal_lines(img)
 
         if score > max_line_score:
