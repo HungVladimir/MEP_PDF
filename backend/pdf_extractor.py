@@ -72,6 +72,15 @@ def _render_bbox_to_cv2(page, rect, dpi=250):
     return cv2.cvtColor(img_np, cv2.COLOR_RGBA2BGR) if pix.n == 4 else cv2.cvtColor(img_np, cv2.COLOR_RGB2BGR)
 
 
+def _keep_full_embedded_table(doc, page, rect, img):
+    displayed = rect * page.rotation_matrix
+    visible = displayed & page.rect
+    if visible == displayed and visible.width >= page.rect.width / 3:
+        return [img]
+    # Ảnh nhúng hẹp có thể chỉ là một phần của bảng vẽ trên trang.
+    return extract_table_native_cad(doc, page, around=visible) or [img]
+
+
 def extract_table_from_embedded_image(doc, page):
     """
     Trích xuất bảng Excel dán dạng OLE vào CAD (Case 1).
@@ -93,10 +102,11 @@ def extract_table_from_embedded_image(doc, page):
             if img_fast is not None and _score_horizontal_lines(img_fast) >= 1000:
                 print(
                     "   ✅ Kích hoạt Case 1 (Fast-Mode image[1]): Đã bắt được bảng OLE!")
-                return [img_fast]
+                return _keep_full_embedded_table(doc, page, rect, img_fast)
 
     # 🛡️ NHÁNH 2: FALLBACK QUÉT TOÀN BỘ ẢNH NHÚNG
     best_img = None
+    best_rect = None
     max_line_score = 0
 
     for img_info in image_info_list:
@@ -116,10 +126,11 @@ def extract_table_from_embedded_image(doc, page):
         if score > max_line_score:
             max_line_score = score
             best_img = img
+            best_rect = rect
 
     if max_line_score >= 1000 and best_img is not None:
         print("   ✅ Kích hoạt Case 1 (Scan-Mode): Đã bắt được bảng OLE!")
-        return [best_img]
+        return _keep_full_embedded_table(doc, page, best_rect, best_img)
 
     return []
 
@@ -127,7 +138,7 @@ def extract_table_from_embedded_image(doc, page):
 # ==========================================
 # KHỐI LOGIC 2: TRÍCH XUẤT CASE 2 & GATE PASS (MAGIC CROP)
 # ==========================================
-def extract_table_native_cad(doc, page, is_gate_pass=False):
+def extract_table_native_cad(doc, page, is_gate_pass=False, *, around=None):
     """
     (UPDATE): Tìm tất cả Mỏ neo (Multi-Anchor) để xuất ra nhiều bảng.
     Giữ lại toàn bộ hệ thống debug_images của phiên bản gốc.
@@ -135,7 +146,7 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
     if is_gate_pass:
         anchor_keywords = ["Item code", "Tên Vật Tư", "Số Lượng", "Tình Trạng"]
     else:
-        anchor_keywords = ["Specification", "Q'TY",
+        anchor_keywords = ["Specification", "Q'TY", "Q’TY", "QTY",
                            "Item Code", "Item code", "Phụ trội", "Remark"]
 
     dpi = 200
@@ -144,12 +155,13 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
     scale_y = pix.height / page.rect.height
 
     anchor_centers = []
-    for kw in anchor_keywords:
+    for kw in (anchor_keywords if around is None else ()):
         text_instances = page.search_for(kw)
         if text_instances:
             print(
                 f"      📍 Đã bắt được {len(text_instances)} Mỏ neo Text: '{kw}'")
             for rect in text_instances:
+                rect = rect * page.rotation_matrix
                 cx = (rect.x0 + rect.x1) / 2 * scale_x
                 cy = (rect.y0 + rect.y1) / 2 * scale_y
                 anchor_centers.append((cx, cy))
@@ -171,17 +183,18 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
     h_lines = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, h_kernel)
     debug_images["NativeCad 2. Net Ngang"] = h_lines
 
-    # Xóa viền khung bao ngoài trang giấy
-    contours_h, _ = cv2.findContours(
-        h_lines, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    for cnt in contours_h:
-        x, y, w, h = cv2.boundingRect(cnt)
-        if w > w_img * 0.85:
-            cv2.drawContours(h_lines, [cnt], -1, 0, -1)
+    # Bảng BBGN thường chiếm gần hết chiều ngang và có hàng cao vì chứa ảnh.
+    if not is_gate_pass:
+        contours_h, _ = cv2.findContours(
+            h_lines, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for cnt in contours_h:
+            if cv2.boundingRect(cnt)[2] > w_img * 0.85:
+                cv2.drawContours(h_lines, [cnt], -1, 0, -1)
 
     debug_images["NativeCad 3. Loc Net Ngang (Chi con duong ke ngang)"] = h_lines
 
-    fuse_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (50, 80))
+    fuse_height = max(80, h_img // 10) if is_gate_pass else 80
+    fuse_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (50, fuse_height))
     table_mask = cv2.dilate(h_lines, fuse_kernel, iterations=1)
     debug_images["NativeCad 4. Khuon Dilate"] = table_mask
 
@@ -190,7 +203,20 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
 
     valid_bboxes = []
 
-    if anchor_centers:
+    if around is not None:
+        region = around * fitz.Matrix(scale_x, scale_y)
+        region_area = region.get_area()
+        expanded = []
+        for cnt in contours:
+            x, y, w, h = cv2.boundingRect(cnt)
+            bbox = fitz.Rect(x, y, x + w, y + h)
+            if (bbox & region).get_area() >= region_area * 0.8 and (
+                    w >= region.width + 40 or h >= region.height + 80):
+                expanded.append(bbox | region)
+        if expanded:
+            x, y, x_end, y_end = max(expanded, key=fitz.Rect.get_area).irect
+            valid_bboxes.append({"bbox": (x, y, x_end - x, y_end - y), "anchor": None})
+    elif anchor_centers:
         for ax, ay in anchor_centers:
             for cnt in contours:
                 x, y, w, h = cv2.boundingRect(cnt)
@@ -232,7 +258,7 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
 
         # ✂️ THUẬT TOÁN MAGIC CROP (Giữ nguyên logic kiểm tra anchor_center gốc)
         shave = 15
-        if h > shave * 3:
+        if not is_gate_pass and around is None and h > shave * 3:
             roi_h_internal = h_lines[y+shave: y+h-shave, x:x+w]
             h_cnts, _ = cv2.findContours(
                 roi_h_internal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -260,7 +286,7 @@ def extract_table_native_cad(doc, page, is_gate_pass=False):
 
             if true_sx is not None and true_ex is not None:
                 new_w = true_ex - true_sx
-                if new_w > 300:
+                if new_w > 300 and new_w >= w * 0.85:
                     if anchor_center:
                         ax_global = anchor_center[0]
                         new_x_global = x + true_sx
@@ -395,13 +421,11 @@ def clean_ai_dataframe(df):
     if df.empty:
         return df
     df_clean = df.copy()
-    if 'SDAC_CODE' in df_clean.columns:
-        df_clean['SDAC_CODE'] = df_clean['SDAC_CODE'].astype(
-            str).str.strip().str.upper()
-        df_clean = df_clean[df_clean['SDAC_CODE'].str.len() > 5]
-        df_clean = df_clean[df_clean['SDAC_CODE'].str.contains(
-            r'-', regex=True)]
-    return df_clean
+    df_clean['SDAC_CODE'] = df_clean['SDAC_CODE'].astype('string').str.strip().str.upper()
+    df_clean['QTY'] = pd.to_numeric(
+        df_clean['QTY'].astype('string').str.replace(',', '', regex=False).str.strip(), errors='coerce')
+    valid_code = df_clean['SDAC_CODE'].str.fullmatch(r'[A-Z][0-9]{2}-[0-9]{8}', na=False)
+    return df_clean[valid_code & np.isfinite(df_clean['QTY'])]
 
 
 def call_ai_vision(task_data, *, file_name=None, page_number=None):
@@ -426,7 +450,7 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
 
         Hãy quét từng dòng và trích xuất ra mảng JSON chỉ gồm 2 key sau:
         1. "SDAC_CODE": Lấy ở cột "Item code". Mã LUÔN LUÔN có đúng 12 ký tự (Ví dụ: M03-00726974).
-        2. "QTY": Lấy con số ở cột "Số Lượng" (nằm ngay bên trái cột Đơn Vị Tính).
+        2. "QTY": Lấy con số ở cột "Số Lượng" (nằm ngay bên trái cột Đơn Vị Tính). Bỏ dòng nếu cột này bị cắt hoặc không đọc được.
         LƯU Ý QUAN TRỌNG (ZERO HALLUCINATION):
         - Phớt lờ hoàn toàn cột Hình Ảnh. Chỉ trả về JSON hợp lệ. Nếu mảnh ảnh chỉ có chữ ký hoặc khoảng trắng, trả về [].
         """
@@ -441,7 +465,7 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
             - BẮT BUỘC BẠN PHẢI ĐẾM LẠI : Nếu AI đọc ra 11 ký tự -> Bị dính nét, hãy nhìn kỹ lại để tách ra cho đủ 12.
             - BẮT BUỘC BẠN PHẢI ĐẾM LẠI : Nếu AI đọc ra 13 ký tự -> Nhìn nhầm nét thừa, hãy đếm và cắt bỏ số rác để còn đúng 12.
             - ĐẶC BIỆT CHÚ Ý: Do nét vẽ CAD bị nhiễu, bạn rất dễ bị ảo giác nhìn 1 số thành 2 số (Ví dụ: 88 thành 888, 6 thành 66).
-        2. "QTY": Nằm dưới cột có tiêu đề Q'TY hoặc Số Lượng. Đây là con số KHỐI LƯỢNG TỔNG CHỐT HẠ của dòng đó, KHÔNG bốc số ở các cột phụ kiện như Calculator, From, To.
+        2. "QTY": Nằm dưới cột có tiêu đề Q'TY hoặc Số Lượng. Bỏ dòng nếu thiếu cột này hoặc không đọc được số. Không dùng số ở SIZE, Calculator, From, To.
         3. "PHU_TROI": Nằm dưới tiêu đề Phụ Trội (chứa % như 20%, 30% hoặc ký hiệu phân loại CR-A, CR-B). Nếu ô trống để "".
         4. "REMARK": Chứa chữ "SDV" hoặc ô trống. TUYỆT ĐỐI CHỈ NHẬN CHỮ "SDV" hoặc để rỗng "".
 
@@ -502,24 +526,19 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
 
             df = pd.DataFrame(parsed_json)
             if not df.empty:
-                if 'QTY' in df.columns:
-                    # Xử lý trường hợp AI đọc số có dấu phẩy ngăn cách hàng nghìn
-                    df['QTY'] = df['QTY'].astype(
-                        str).str.replace(',', '').str.strip()
-                    df['QTY'] = pd.to_numeric(
-                        df['QTY'], errors='coerce').fillna(0)
-
                 if case_type == "gate_pass":
-                    df = df.reindex(columns=["SDAC_CODE", "QTY"]).fillna(
-                        {"SDAC_CODE": "", "QTY": 0})
+                    df = df.reindex(columns=["SDAC_CODE", "QTY"])
                 else:
                     if 'REMARK' in df.columns:
                         df['REMARK'] = df['REMARK'].apply(
                             lambda x: "SDV" if "SDV" in str(x).upper() else "")
                     df = df.reindex(
-                        columns=["SDAC_CODE", "QTY", "PHU_TROI", "REMARK"]).fillna("")
+                        columns=["SDAC_CODE", "QTY", "PHU_TROI", "REMARK"]).fillna({"PHU_TROI": "", "REMARK": ""})
 
+                before_cleaning = len(df)
                 df = clean_ai_dataframe(df)
+                if len(df) < before_cleaning:
+                    print(f"   [{label}] Bỏ {before_cleaning - len(df)} dòng vì mã SDAC hoặc số lượng không hợp lệ.")
 
             outcome = "empty" if df.empty else "ok"
             return {"type": "table", "data": df}
