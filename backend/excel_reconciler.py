@@ -2,6 +2,7 @@ import os
 import re
 import glob
 import math
+import unicodedata
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill, Alignment, Border, Side, Font
@@ -320,6 +321,46 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
 # ==========================================
 
 
+BOQ_COLUMN_ALIASES = {
+    "Description": ("Tên hàng hóa", "Tên vật tư"),
+    "Specification": ("Quy cách", "Thông số kỹ thuật"),
+    "Unit": ("Đơn vị", "Đơn vị tính", "ĐVT"),
+    "Material Cost": ("Giá vật tư", "Đơn giá vật tư"),
+    "Labor Cost": ("Labour Cost", "Giá nhân công", "Đơn giá nhân công"),
+}
+
+
+def _boq_header_key(value):
+    text = unicodedata.normalize("NFKD", str(value).casefold()).replace("đ", "d")
+    return re.sub(r"[^a-z0-9]", "", text)
+
+
+def _boq_header_forms(value):
+    label = str(value).strip()
+    return tuple(dict.fromkeys(_boq_header_key(text) for text in (
+        label, label.split("(", 1)[0], label.split("\n", 1)[0],
+    )))
+
+
+def _resolve_boq_columns(columns):
+    normalized = {}
+    for column in columns:
+        for form in _boq_header_forms(column):
+            normalized.setdefault(form, column)
+
+    resolved = {}
+    for field, header in config.MASTER_COL_MAP.items():
+        if header in columns:
+            resolved[field] = header
+            continue
+        for candidate in (header, *BOQ_COLUMN_ALIASES.get(field, ())):
+            column = normalized.get(_boq_header_key(candidate))
+            if column is not None:
+                resolved[field] = column
+                break
+    return resolved
+
+
 def format_master_report(df_pivot, drawing_columns, master_data_path):
     """Đắp thêm các cột Thông tin (Mô tả, Đơn giá...) từ file MapData.xlsx."""
     print("📝 Đang thiết lập Form Báo cáo và Ánh xạ Master Mapping...")
@@ -345,7 +386,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
 
         master_key_col = config.MASTER_COL_MAP.get(
             "Code_Master", "Code_Master")
-        search_key = str(master_key_col).lower().replace(" ", "")
+        search_key = _boq_header_key(master_key_col)
 
         header_row_idx = 0
         is_header_found = False
@@ -355,9 +396,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
                 master_data_path, sheet_name=actual_master_sheet, header=None, nrows=20, engine="calamine")
             for r_idx in range(len(df_raw)):
                 for c_idx in range(len(df_raw.columns)):
-                    cell_val = str(
-                        df_raw.iloc[r_idx, c_idx]).lower().replace(" ", "")
-                    if search_key == cell_val:
+                    if search_key in _boq_header_forms(df_raw.iloc[r_idx, c_idx]):
                         header_row_idx = r_idx
                         is_header_found = True
                         print(
@@ -376,35 +415,33 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
             engine="calamine"
         )
         df_master.columns = df_master.columns.astype(str).str.strip()
+        master_columns = _resolve_boq_columns(df_master.columns)
+        key_col = master_columns.get("Code_Master")
 
-        if master_key_col in df_master.columns:
-            df_master[master_key_col] = df_master[master_key_col].astype(
+        if key_col is not None:
+            df_master[key_col] = df_master[key_col].astype(
                 str).str.strip().str.upper()
-            labor_col = config.MASTER_COL_MAP["SDAC Code nhân công"]
-            if labor_col in df_master.columns:
-                mapping = df_master[[master_key_col, labor_col]].dropna()
+            labor_col = master_columns.get("SDAC Code nhân công")
+            if labor_col is not None:
+                mapping = df_master[[key_col, labor_col]].dropna()
                 labor_codes = mapping[labor_col].astype(str).str.strip().str.upper()
                 labor_pairs = {
                     (material, labor)
-                    for material, labor in zip(mapping[master_key_col], labor_codes)
+                    for material, labor in zip(mapping[key_col], labor_codes)
                     if material.startswith("M") and labor.startswith("L")
                 }
             df_master = df_master.drop_duplicates(
-                subset=[master_key_col], keep='first')
-            df_master_sub = df_master[df_master[master_key_col].isin(
-                valid_codes)].copy()
+                subset=[key_col], keep='first')
 
-            rename_dict = {actual_col: std_col for std_col,
-                           actual_col in config.MASTER_COL_MAP.items() if std_col != "Code_Master"}
+            rename_dict = {actual: field for field, actual in master_columns.items() if field != "Code_Master"}
+            df_master_sub = df_master.loc[df_master[key_col].isin(valid_codes), [key_col, *rename_dict]]
             df_master_sub = df_master_sub.rename(columns=rename_dict)
 
-            cols_to_keep = [master_key_col] + list(rename_dict.values())
-            existing_cols = [
-                c for c in cols_to_keep if c in df_master_sub.columns]
-            df_master_sub = df_master_sub[existing_cols]
-
             df_report = pd.merge(
-                df_report, df_master_sub, left_on='SDAC Code', right_on=master_key_col, how='left')
+                df_report, df_master_sub, left_on='SDAC Code', right_on=key_col, how='left')
+            missing = [field for field in base_cols[2:] if field not in master_columns]
+            if missing:
+                print(f"⚠️ Không tìm thấy cột BOQ: {', '.join(missing)}")
         else:
             print(
                 f"⚠️ Lỗi: Không tìm thấy cột khóa '{master_key_col}' trong file Master!")
