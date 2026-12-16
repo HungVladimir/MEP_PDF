@@ -782,8 +782,11 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                     drawing_no = re.sub(
                         r'[\\/*?:"<>|]', "", str(drawing_no)).strip()
 
-                final_df = final_df.drop_duplicates(
+                duplicates = final_df.duplicated(
                     subset=["SDAC_CODE", "QTY", "PHU_TROI", "REMARK"], keep='first')
+                # Các dòng G giống nhau vẫn được cộng vào khối lượng của bản vẽ.
+                g_rows = final_df["SDAC_CODE"].str.startswith("G", na=False)
+                final_df = final_df.loc[~duplicates | g_rows]
                 out_name = f"{drawing_no}.csv"
                 out_path = os.path.join(dir_csv_drawings, out_name)
                 final_df.to_csv(out_path, index=False, encoding='utf-8-sig')

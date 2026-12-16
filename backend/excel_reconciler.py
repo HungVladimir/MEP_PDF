@@ -11,6 +11,9 @@ import config
 from utils import drawing_number_key
 
 
+G_CODE = re.compile(r"G[0-9]{2}-[0-9]{8}")
+
+
 def get_unique_path(base_path):
     """Tự động đổi tên file báo cáo nếu file cũ đang mở để chống lỗi PermissionError."""
     if not os.path.exists(base_path):
@@ -122,6 +125,10 @@ def aggregate_ai_data(csv_dir):
         df_list.append(df)
 
     df_combined = pd.concat(df_list, ignore_index=True)
+    codes = df_combined['SDAC_CODE'].str.strip().str.upper()
+    g_rows = codes.str.fullmatch(G_CODE, na=False)
+    df_combined.loc[g_rows, 'SDAC_CODE'] = codes[g_rows]
+    df_combined.loc[g_rows, ['PHU_TROI', 'REMARK']] = ""
 
     df_final_pivot = df_combined.pivot_table(
         index=['SDAC_CODE', 'PHU_TROI', 'REMARK'],
@@ -373,7 +380,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
     df_report = df_pivot.copy()
     df_report['SDAC Code'] = df_report['SDAC_CODE'].astype(
         str).str.strip().str.upper()
-    valid_codes = set(df_report['SDAC Code'].unique())
+    valid_codes = {code for code in df_report['SDAC Code'].unique() if not G_CODE.fullmatch(code)}
     labor_pairs = set()
 
     if master_data_path and os.path.exists(master_data_path):
@@ -534,7 +541,7 @@ def build_gate_pass_reconciliation_df(df_ai, drawing_columns, dict_gatepass):
     #         all_codes.append(gp_code)
 
     # Logic so sánh với những code có trên file pdf BBVT
-    all_codes = list(dict_gatepass.keys())
+    all_codes = [code for code in dict_gatepass if not G_CODE.fullmatch(code)]
 
     gp_rows = []
     # Lưu dòng bị lỗi (bắt đầu từ dòng 2 trên Excel) để tô đỏ
@@ -732,7 +739,7 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
 
     for _, row in df_vendor.iterrows():
         code = str(row[config.VENDOR_COL_CODE]).strip().upper()
-        if not code.startswith(("M", "L")):
+        if not (code.startswith(("M", "L")) or G_CODE.fullmatch(code)):
             continue
         vendor_codes.add(code)
         amounts = paid_qty.setdefault(code, dict.fromkeys(vendor_drawings, 0.0))
@@ -747,6 +754,7 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
                 labor_basis[drawing] += amount
 
     pdf_codes = set(df_ai["SDAC Code"].astype(str).str.strip().str.upper())
+    pdf_drawings = set(drawing_columns)
     pdf_vendor_qty = {}
     for _, row in df_ai.iterrows():
         if "SDV" in str(row.get("Remark", "")).upper():
@@ -757,21 +765,26 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             amounts[drawing] += number(row[drawing])
 
     rows = []
-    for code in sorted(vendor_codes - pdf_codes):
-        if not code.startswith("M"):
+    for code in sorted(vendor_codes):
+        is_g_code = bool(G_CODE.fullmatch(code))
+        absent_from_pdf = code not in pdf_codes
+        if not (is_g_code or (absent_from_pdf and code.startswith("M"))):
             continue
+        label = "Thừa item thanh toán" if is_g_code else "Thừa item vật tư"
         quantities = [(drawing, round(amount, 2)) for drawing, amount in paid_qty[code].items()
-                      if round(amount, 2) != 0]
+                      if (absent_from_pdf or drawing not in pdf_drawings) and round(amount, 2) != 0]
         if len(quantities) == 1:
             drawing, amount = quantities[0]
             rows.append((code, [drawing],
-                         f"Thừa item vật tư BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
+                         f"{label} BV {drawing}: {code} có trong Sheet 3, không có trên bản vẽ "
                          f"(AI:0 | Ven:{amount:g})"))
         elif quantities:
             amounts = [f"BV {drawing} = {amount:g}" for drawing, amount in quantities]
             lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
-            note = "Thừa item vật tư (không có trên PDF):\n" + "\n".join(lines)
+            note = f"{label} (không có trên PDF):\n" + "\n".join(lines)
             rows.append((code, [drawing for drawing, _ in quantities], note))
+        elif is_g_code and absent_from_pdf:
+            rows.append((code, [], f"{label}: {code} có trong Sheet 3, không có trên bản vẽ (AI:0 | Ven:0)"))
 
     pairs = df_ai.attrs.get("labor_pairs", set())
     materials, labor_codes = {}, {}
@@ -829,11 +842,12 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
     print(
         f"🔍 [Vòng 1] Bắt đầu đối soát Bản vẽ vs Excel theo tổ hợp khóa: [{' + '.join(mode_desc)}]...")
 
-    def safe_float(val):
+    def safe_float(val, precision=2):
         try:
-            return round(float(val), 2)
+            value = float(val)
         except Exception:
             return 0.0
+        return round(value, precision) if precision is not None else value
 
     def norm_remark(val):
         if pd.isna(val):
@@ -842,6 +856,8 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
 
     def build_key(code, extra_val="", remark_val=""):
         c = str(code).strip().upper()
+        if G_CODE.fullmatch(c):
+            return (c, "", "")
         e = norm_extra(extra_val) if use_extra else ""
         r = norm_remark(remark_val) if use_remark else ""
         return (c, e, r)
@@ -859,6 +875,7 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
 
     for _, row in df_vendor.iterrows():
         raw_code = str(row[config.VENDOR_COL_CODE]).strip().upper()
+        precision = None if G_CODE.fullmatch(raw_code) else 2
         key = build_key(raw_code, row.get('VENDOR_EXTRA', ""),
                         row.get('VENDOR_REMARK', ""))
 
@@ -867,8 +884,8 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
 
         for col in drawing_columns:
             if pd.notnull(row.get(col)):
-                vendor_dict[key][col] = round(
-                    vendor_dict[key][col] + safe_float(row.get(col, 0)), 2)
+                total = vendor_dict[key][col] + safe_float(row[col], precision)
+                vendor_dict[key][col] = total if precision is None else round(total, precision)
 
         if raw_code not in vendor_code_details:
             vendor_code_details[raw_code] = {}
@@ -888,12 +905,19 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
 
     for index, row in df_ai.iterrows():
         code = str(row['SDAC Code']).strip().upper()
+        is_g_code = bool(G_CODE.fullmatch(code))
         key = build_key(code, row.get('Phụ trội', ""), row.get('Remark', ""))
         _, ai_e, ai_r = key
         reconcile_logs = []
 
         if code not in vendor_code_details:
-            reconcile_logs.append("Chỉ có ở bản vẽ")
+            if is_g_code:
+                reconcile_logs.extend(
+                    f"Lệch BV {drawing} (AI:{amount:g} | Ven:0) - Chỉ có ở bản vẽ"
+                    for drawing, amount in ai_group_totals[key].items() if amount
+                )
+            if not reconcile_logs:
+                reconcile_logs.append("Chỉ có ở bản vẽ")
             error_cells.append(f"ROW:{index + 2}")
         else:
             vendor_row_data = vendor_dict.get(
@@ -901,9 +925,11 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
             for col_name in drawing_columns:
                 total_ai_qty = ai_group_totals[key][col_name]
                 vendor_qty = vendor_row_data.get(col_name, 0.0)
+                if is_g_code:
+                    vendor_qty = round(vendor_qty, 2)
 
                 if total_ai_qty != vendor_qty:
-                    if (use_extra or use_remark) and vendor_qty == 0.0:
+                    if not is_g_code and (use_extra or use_remark) and vendor_qty == 0.0:
                         ai_cond_str = format_cond_label(ai_e, ai_r)
                         ven_variants = []
                         for (_, v_e, v_r), v_cols in vendor_code_details[code].items():

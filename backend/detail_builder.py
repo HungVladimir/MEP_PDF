@@ -15,13 +15,13 @@ def safe_id(keyid: str) -> str:
 
 ADDITIONAL_PAYMENT_NOTE = re.compile(
     r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch (?:KL|khối lượng) vật tư–nhân công)"
-    r" BV ([^:]+): .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
+    r"(?: BV ([^:]+))?: .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
 )
 MISSING_LABOR_NOTE = re.compile(
     r"Thiếu item nhân công (của vật tư|theo BOQ) \(([^()]+)\)(?: : |\n)(.+)", re.DOTALL
 )
-EXCESS_MATERIAL_NOTE = re.compile(
-    r"Thừa item vật tư \(không có trên PDF\)(?::\n| : |\n)(.+)", re.DOTALL
+EXCESS_PAYMENT_NOTE = re.compile(
+    r"(Thừa item (?:thanh toán|vật tư)) \(không có trên PDF\)(?::\n| : |\n)(.+)", re.DOTALL
 )
 MISMATCH_ML_NOTE = re.compile(
     r"Lệch M–L \(([^()]+)\):\n(.+)", re.DOTALL
@@ -248,7 +248,7 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                     kind, drawing, ven = additional.groups()
                     if kind == "Lệch khối lượng vật tư–nhân công":
                         kind = "Lệch KL vật tư–nhân công"
-                    additional_notes = [(kind, drawing, ven, note_val)]
+                    additional_notes = [(kind, drawing or "Chung", ven, note_val)]
                 else:
                     additional_notes = []
                 missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
@@ -262,17 +262,17 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                             message = (f"Thiếu item nhân công BV {drawing}: {material} có phát sinh {amount}, "
                                        f"thiếu dòng {code_val} theo BOQ (Ven:0)")
                             additional_notes.append(("Thiếu item nhân công", drawing, "0", message))
-                excess_material_multi = EXCESS_MATERIAL_NOTE.fullmatch(note_val)
-                if excess_material_multi:
-                    breakdown = excess_material_multi.group(1)
+                excess_payment = EXCESS_PAYMENT_NOTE.fullmatch(note_val)
+                if excess_payment:
+                    kind, breakdown = excess_payment.groups()
                     for entry in re.split(r"\s*\|\s*|\n", breakdown):
                         drawing, separator, amount = entry.rpartition(" = ")
                         if separator:
                             drawing = drawing.strip().removeprefix("BV ").strip()
                             amount = amount.strip()
-                            message = (f"Thừa item vật tư BV {drawing}: {code_val} có trong Sheet 3, "
+                            message = (f"{kind} BV {drawing}: {code_val} có trong Sheet 3, "
                                        f"không có trên bản vẽ (AI:0 | Ven:{amount})")
-                            additional_notes.append(("Thừa item vật tư", drawing, amount, message))
+                            additional_notes.append((kind, drawing, amount, message))
                 mismatch_ml_multi = MISMATCH_ML_NOTE.fullmatch(note_val)
                 if mismatch_ml_multi:
                     material, breakdown = mismatch_ml_multi.groups()
