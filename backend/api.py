@@ -114,13 +114,7 @@ class ExportTasksRequest(BaseModel):
 
 
 def check_user_permission(user_id: Optional[str] = None, roles: Optional[list] = None) -> dict:
-    """
-    Kiểm tra quyền hạn của người dùng (Admin/Editor vs Viewer/ReadOnly).
-    - MEP_ENABLE_AUTH = False (mặc định môi trường dev/local): Mở toàn quyền cho tất cả.
-    - MEP_ENABLE_AUTH = True:
-        + Admin/Editor: nếu user_id nằm trong MEP_ADMIN_USERS hoặc roles chứa MEP_ADMIN_ROLES.
-        + Viewer: các user còn lại (chỉ xem, không được sửa/xóa/upload).
-    """
+    """Phân quyền Admin và User. Khi bật phân quyền, chỉ Admin được xóa hồ sơ."""
     if not getattr(config, "MEP_ENABLE_AUTH", False):
         return {
             "is_admin": True,
@@ -138,19 +132,26 @@ def check_user_permission(user_id: Optional[str] = None, roles: Optional[list] =
     uid_clean = str(user_id or "").strip().lower()
     user_roles = [str(r).strip().upper() for r in (roles or []) if str(r).strip()]
 
-    is_user_admin = (uid_clean in admin_users) if uid_clean else False
-    is_role_admin = any(r in admin_roles for r in user_roles) if user_roles else False
+    is_admin = uid_clean in admin_users or any(role in admin_roles for role in user_roles)
+    can_work = bool(uid_clean) or is_admin
 
-    has_full_rights = is_user_admin or is_role_admin
+    role = None
+    message = "Chưa xác định được tài khoản OneAI"
+    if is_admin:
+        role = "ADMIN"
+        message = "Có quyền Quản trị viên (Admin)"
+    elif can_work:
+        role = "USER"
+        message = "Có quyền Người dùng (User). Chỉ Admin được xóa hồ sơ."
 
     return {
-        "is_admin": has_full_rights,
-        "can_edit": has_full_rights,
-        "can_delete": has_full_rights,
-        "can_upload": has_full_rights,
+        "is_admin": is_admin,
+        "can_edit": can_work,
+        "can_delete": is_admin,
+        "can_upload": can_work,
         "auth_enabled": True,
-        "role": "ADMIN" if has_full_rights else "VIEWER",
-        "message": "Có quyền Quản trị viên (Admin)" if has_full_rights else "Chế độ Chỉ xem (Viewer)"
+        "role": role,
+        "message": message,
     }
 
 

@@ -105,9 +105,9 @@ MAX_UPLOAD_SIZE_MB = int(os.getenv("MAX_UPLOAD_SIZE_MB", 100))
 # ==========================================
 # 7. CẤU HÌNH PHÂN QUYỀN HỆ THỐNG (AUTHORIZATION)
 # ==========================================
-# Danh sách KnoxID có quyền Quản trị / Sửa / Xóa (ngăn cách bởi dấu phẩy)
+# Danh sách Knox ID được cấp quyền Admin, phân cách bằng dấu phẩy.
 MEP_ADMIN_USERS = os.getenv("MEP_ADMIN_USERS", "")
-# Danh sách Role OneAI được phép sửa/xóa (Admin, Manager, Leader, v.v.)
+# Danh sách role OneAI được cấp quyền Admin.
 MEP_ADMIN_ROLES = os.getenv("MEP_ADMIN_ROLES", "")
-# Cờ bật kiểm tra phân quyền nghiêm ngặt (True: Chặn khi không có quyền; False: Mở toàn quyền cho Dev/Test)
+# Bật phân quyền Admin và User. Khi tắt, mọi tài khoản có toàn quyền để test.
 MEP_ENABLE_AUTH = os.getenv("MEP_ENABLE_AUTH", "false").strip().lower() in ("true", "1", "yes")

@@ -67,7 +67,7 @@
                     style="font-weight: 600;">
                     <i :class="isAdmin ? 'bi bi-shield-check text-success' : 'bi bi-eye text-secondary'"
                         class="me-1"></i>
-                    {{ userPermissions.role_name || (isAdmin ? 'Quản trị viên (Admin)' : 'Người xem (Viewer)') }}
+                    {{ userPermissions.role_name || (isAdmin ? 'Quản trị viên (Admin)' : 'Người dùng (User)') }}
                 </el-tag> -->
             </div>
 
@@ -274,7 +274,7 @@
                             :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing">
                             <el-button class="btn-upload-file" :size="buttonSize" :loading="row.STATUS === 'RUNNING'"
                                 :disabled="!canUpload || row.STATUS === 'RUNNING' || row.isNew || row.isEditing"
-                                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
+                                :title="!canUpload ? 'Bạn không có quyền tải file lên' : ''">
                                 <i v-if="row?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
                                 {{ row.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload' }}
                             </el-button>
@@ -563,7 +563,7 @@
                             <el-button :size="buttonSize" class="btn-upload-file"
                                 :loading="currentTask?.STATUS === 'RUNNING'"
                                 :disabled="!canUpload || currentTask?.STATUS === 'RUNNING'"
-                                :title="!canUpload ? 'Tài khoản Viewer không có quyền tải file' : ''">
+                                :title="!canUpload ? 'Bạn không có quyền tải file lên' : ''">
                                 <i v-if="currentTask?.STATUS !== 'RUNNING'" class="bi bi-cloud-arrow-up me-1"></i>
                                 {{ currentTask?.STATUS === 'RUNNING' ? 'Đang chạy...' : 'Upload File Excel' }}
                             </el-button>
@@ -577,7 +577,7 @@
                         <el-button :size="buttonSize" class="btn-rerun"
                             :loading="isRerunning || currentTask?.STATUS === 'RUNNING'"
                             :disabled="!canUpload || isRerunning || currentTask?.STATUS === 'RUNNING'"
-                            :title="!canUpload ? 'Tài khoản Viewer không có quyền chạy lại AI' : ''"
+                            :title="!canUpload ? 'Bạn không có quyền chạy lại AI' : ''"
                             @click="handleRerun(currentTask)">
                             <i class="bi bi-arrow-clockwise me-1"></i> Chạy Lại AI
                         </el-button>
@@ -677,14 +677,13 @@ const loginUserDisplay = computed(() => {
 const loginUser = loginUserName
 
 // ====================================================================
-// QUẢN LÝ PHÂN QUYỀN (AUTHORIZATION: ADMIN VS VIEWER / READONLY)
+// QUẢN LÝ PHÂN QUYỀN ADMIN VÀ USER
 // ====================================================================
 const userPermissions = ref({
-    is_admin: true,
+    is_admin: false,
     can_edit: true,
-    can_delete: true,
-    can_upload: true,
-    role_name: 'Admin'
+    can_delete: false,
+    can_upload: true
 })
 
 const canEdit = computed(() => !!userPermissions.value.can_edit)
@@ -833,7 +832,7 @@ const handleKeyidFocus = (row) => {
 
 const handleRowDoubleClick = (row) => {
     if (!canEdit.value) {
-        ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép chỉnh sửa dữ liệu.')
+        ElMessage.warning('Bạn không có quyền chỉnh sửa dữ liệu.')
         return
     }
     beginEdit(row)
@@ -841,7 +840,7 @@ const handleRowDoubleClick = (row) => {
 
 const handleMonthDoubleClick = (row) => {
     if (!canEdit.value) {
-        ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép chỉnh sửa dữ liệu.')
+        ElMessage.warning('Bạn không có quyền chỉnh sửa dữ liệu.')
         return
     }
     if (row.STATUS === 'RUNNING') {
@@ -853,7 +852,7 @@ const handleMonthDoubleClick = (row) => {
 
 const startEditKeyid = (row) => {
     if (!canEdit.value) {
-        ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép chỉnh sửa số WO!')
+        ElMessage.warning('Bạn không có quyền chỉnh sửa số WO.')
         return
     }
     if (row.STATUS === 'RUNNING') {
@@ -1258,7 +1257,7 @@ const submitDetailReview = async (decision) => {
 const handleRerun = async (row) => {
     if (!row || !row.KEYID) return
     if (!canUpload.value) {
-        ElMessage.warning("Tài khoản chỉ có quyền xem (Viewer), không có quyền kích hoạt chạy lại AI đối soát!")
+        ElMessage.warning('Bạn không có quyền chạy lại AI đối soát.')
         return
     }
     if (row.STATUS === 'RUNNING') {
@@ -1305,7 +1304,7 @@ const handleSelectionChange = (selection) => {
 const handleInsert = () => {
     if (isSaving.value) return
     if (!canEdit.value) {
-        ElMessage.warning('Tài khoản chỉ có quyền xem (Viewer), không được phép thêm dòng mới.')
+        ElMessage.warning('Bạn không có quyền thêm dòng mới.')
         return
     }
 
@@ -1363,7 +1362,7 @@ const cancelEdits = async () => {
 const handleSave = async () => {
     if (isSaving.value) return
     if (!canEdit.value) {
-        ElMessage.error('Tài khoản chỉ có quyền xem (Viewer), không được phép lưu chỉnh sửa.')
+        ElMessage.error('Bạn không có quyền lưu chỉnh sửa.')
         return
     }
 
@@ -1443,7 +1442,7 @@ const handleDelete = async () => {
         return
     }
     if (!canDelete.value) {
-        ElMessage.error('Tài khoản chỉ có quyền xem (Viewer), không được phép xóa dữ liệu.')
+        ElMessage.error('Chỉ Admin mới được xóa hồ sơ.')
         return
     }
 
@@ -1602,7 +1601,7 @@ const handleExportTasks = async () => {
 // 11. TIẾP NHẬN UPLOAD FILE EXCEL
 const handleUploadExcel = async (file, row) => {
     if (!canUpload.value) {
-        ElMessage.warning("Tài khoản chỉ có quyền xem (Viewer), không có quyền tải file để AI đối soát.")
+        ElMessage.warning('Bạn không có quyền tải file lên để AI đối soát.')
         return
     }
 
@@ -1692,7 +1691,7 @@ const handleUploadExcel = async (file, row) => {
 // 12. DUYỆT / TỪ CHỐI (REVIEW WORKFLOW - LƯU CỘT REVIEW_BY BẰNG KNOX_ID)
 const handleReview = async (row, decision, note = '') => {
     if (!canEdit.value) {
-        ElMessage.error("Tài khoản chỉ có quyền xem (Viewer), không được phép phê duyệt hồ sơ.")
+        ElMessage.error('Bạn không có quyền phê duyệt hồ sơ.')
         return
     }
 
