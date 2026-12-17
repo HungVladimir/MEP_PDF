@@ -797,8 +797,6 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
             note = f"{label} (không có trên PDF):\n" + "\n".join(lines)
             rows.append((code, [drawing for drawing, _ in quantities], note, extra, remark))
-        elif is_g_code and code not in pdf_codes:
-            rows.append((code, [], f"{label}: {subject} có trong Sheet 3, không có trên bản vẽ (AI:0 | Ven:0)", extra, remark))
 
     pairs = df_ai.attrs.get("labor_pairs", set())
     materials, labor_codes = {}, {}
