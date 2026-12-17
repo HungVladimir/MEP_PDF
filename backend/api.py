@@ -4,14 +4,16 @@ import sys
 import shutil
 import time
 from contextlib import ExitStack
+from dataclasses import dataclass, field
 from io import BytesIO
 from tempfile import TemporaryFile
+from threading import Event, Lock
 from urllib.parse import quote, urlsplit
 from pathlib import Path
 from zipfile import ZipFile
 from fastapi import FastAPI, UploadFile, File, Form, BackgroundTasks, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -23,6 +25,7 @@ from typing import Optional
 from uuid import uuid4
 import config
 from engine import run_mep_pipeline
+from pdf_extractor import ProcessingCancelled, check_cancelled
 from sql import (
     update_task_status, update_review_decision, batch_upsert_tasks,
     delete_tasks, check_keyid_exists, get_task_payment_month, cache_task_month,
@@ -86,6 +89,11 @@ class SaveRowsRequest(BaseModel):
 class DeleteRowsRequest(BaseModel):
     keyids: list
     reviewer: str = "PIC"
+    user_id: Optional[str] = None
+    roles: Optional[list] = None
+
+
+class StopAIRequest(BaseModel):
     user_id: Optional[str] = None
     roles: Optional[list] = None
 
@@ -212,38 +220,76 @@ class StreamLogTee:
             self._buffer = ""
 
 
-def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payment_month: str = None):
+@dataclass
+class RunningAIJob:
+    owner: str
+    stop_event: Event = field(default_factory=Event)
+    publishing: bool = False
+    delete_requested: bool = False
+
+
+# Các job nền thuộc worker FastAPI đang phục vụ yêu cầu.
+ai_jobs = {}
+ai_jobs_lock = Lock()
+
+
+def ai_job_is_active(keyid):
+    with ai_jobs_lock:
+        return keyid.strip().upper() in ai_jobs
+
+
+def enqueue_ai_job(background_tasks, keyid, session_dir, excel_path, payment_month, user_id, **status_fields):
+    job_key = keyid.strip().upper()
+    with ai_jobs_lock:
+        if job_key in ai_jobs:
+            raise HTTPException(status_code=409, detail="Hồ sơ đang chạy hoặc đang dừng AI.")
+        job = RunningAIJob(owner=str(user_id or "").strip().casefold())
+        update_task_status(keyid=keyid, status="RUNNING", progress=5, **status_fields)
+        ai_jobs[job_key] = job
+        background_tasks.add_task(run_ai_task_background, keyid, session_dir, excel_path, payment_month, job)
+
+
+def request_ai_stop(keyid, job, *, delete=False):
+    """Được gọi khi đang giữ khóa quản lý job."""
+    if job.publishing and not delete:
+        raise HTTPException(status_code=409, detail="AI đang lưu kết quả. Không thể dừng ở bước này.")
+    if not job.publishing and not job.stop_event.is_set():
+        reason = "Đang dừng AI để xóa hồ sơ..." if delete else "Đang dừng AI..."
+        update_task_status(keyid=keyid, status="RUNNING", reason=reason)
+        job.stop_event.set()
+    if delete:
+        job.delete_requested = True
+
+
+def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payment_month: str, job: RunningAIJob):
     """
     Hàm này chạy hoàn toàn độc lập dưới nền (Background).
     Không làm đơ hay timeout giao diện người dùng trên OneAI.
     """
-    if not payment_month:
-        payment_month = get_task_payment_month(keyid) or time.strftime("%Y-%m")
-
+    job_key = keyid.strip().upper()
+    report_filename = f"mep_{uuid4().hex}_Report.xlsx"
     pipeline_log_path = session_dir / "pipeline.log"
     tee = StreamLogTee(sys.stdout, pipeline_log_path)
     old_stdout = sys.stdout
     sys.stdout = tee
 
     try:
+        check_cancelled(job.stop_event)
+        if not payment_month:
+            payment_month = get_task_payment_month(keyid) or time.strftime("%Y-%m")
         print(f"\n🚀 [TASK {keyid}] Bắt đầu thực thi Pipeline MEP AI...")
 
         # Định nghĩa callback tiến độ để ghi trực tiếp % vào Oracle DB
         def on_pipeline_progress(msg: str, progress: float):
-            try:
-                pct = int(round(progress * 100))
-                update_task_status(
-                    keyid=keyid,
-                    status="RUNNING",
-                    reason=msg[:400],
-                    progress=pct
-                )
-            except Exception as prog_err:
-                print(
-                    f"⚠️ [Progress Warning] Không thể cập nhật tiến độ: {prog_err}")
+            with ai_jobs_lock:
+                check_cancelled(job.stop_event)
+                try:
+                    pct = int(round(progress * 100))
+                    update_task_status(keyid=keyid, status="RUNNING", reason=msg[:400], progress=pct)
+                except Exception as prog_err:
+                    print(f"⚠️ [Progress Warning] Không thể cập nhật tiến độ: {prog_err}")
 
-        update_task_status(keyid=keyid, status="RUNNING",
-                        reason="AI đang bóc tách bản vẽ & đối soát...", progress=5)
+        on_pipeline_progress("AI đang bóc tách bản vẽ & đối soát...", 0.05)
 
         pdf_drawings = session_dir / "drawings"
         pdf_gatepass = session_dir / "gatepass"
@@ -263,8 +309,13 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
             skip_existing=False,
             status_callback=on_pipeline_progress,
             evidence_dir=str(evidence_dir),
-            report_filename=f"mep_{uuid4().hex}_Report.xlsx"
+            report_filename=report_filename,
+            stop_event=job.stop_event,
         )
+
+        with ai_jobs_lock:
+            check_cancelled(job.stop_event)
+            job.publishing = True
 
         file_name = Path(final_excel_path).name
         download_link = f"/mep_payment/files/{file_name}"
@@ -360,19 +411,38 @@ def run_ai_task_background(keyid: str, session_dir: Path, excel_path: str, payme
         print(f"🎉 [TASK {keyid}] THÀNH CÔNG -> Lưu tại {final_excel_path}")
 
     except Exception as e:
-        error_msg = f"Lỗi pipeline: {str(e)}"
-        print(f"❌ [TASK {keyid}] THẤT BẠI: {error_msg}")
-        update_task_status(
-            keyid=keyid,
-            status="CANCEL",
-            error_count=0,
-            result_link=None,
-            reason=error_msg[:900],
-            progress=0
-        )
+        with ai_jobs_lock:
+            if isinstance(e, ProcessingCancelled) or job.stop_event.is_set():
+                try:
+                    (FINAL_REPORT_DIR / report_filename).unlink(missing_ok=True)
+                except OSError as cleanup_error:
+                    print(f"⚠️ Không thể dọn báo cáo đang tạo: {cleanup_error}")
+                if not job.delete_requested:
+                    update_task_status(keyid=keyid, status="STOPPED", reason="Đã dừng AI theo yêu cầu.")
+            else:
+                error_msg = f"Lỗi pipeline: {e}"
+                print(f"❌ [TASK {keyid}] THẤT BẠI: {error_msg}")
+                update_task_status(keyid=keyid, status="CANCEL", reason=error_msg[:900], progress=0)
     finally:
-        tee.flush()
-        sys.stdout = old_stdout
+        try:
+            tee.flush()
+        finally:
+            sys.stdout = old_stdout
+            with ai_jobs_lock:
+                delete_requested = job.delete_requested
+                if not delete_requested:
+                    ai_jobs.pop(job_key, None)
+            if delete_requested:
+                try:
+                    delete_task_records([keyid])
+                except Exception as cleanup_error:
+                    print(f"⚠️ Không thể xóa hồ sơ {keyid}: {cleanup_error}")
+                    if job.stop_event.is_set():
+                        update_task_status(keyid=keyid, status="STOPPED",
+                                           reason="Đã dừng AI. Xóa hồ sơ thất bại, vui lòng thử lại.")
+                finally:
+                    with ai_jobs_lock:
+                        ai_jobs.pop(job_key, None)
 
 # 4. CÁC ENDPOINT API GIAO TIẾP VỚI WEB
 
@@ -416,7 +486,7 @@ async def upload_excel_task(
         db_month, current_status = get_task_location(KEYID)
         if current_status is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ để tải file lên.")
-        if str(current_status).strip().upper() == "RUNNING":
+        if str(current_status).strip().upper() == "RUNNING" or ai_job_is_active(KEYID):
             raise HTTPException(
                 status_code=409,
                 detail=f"Hồ sơ [{KEYID}] đang được chạy đối soát bởi hệ thống! Vui lòng đợi hoàn tất."
@@ -470,16 +540,12 @@ async def upload_excel_task(
             except Exception:
                 pass
 
-        update_task_status(
-            keyid=KEYID,
-            status="RUNNING",
+        enqueue_ai_job(
+            background_tasks, KEYID, project_session_dir, str(excel_path), actual_month, user_id,
             reason="Đã nhận file, AI đang bóc tách ngầm...",
-            progress=5,
             pic=uploader_name,
             input_file_ref=input_ref
         )
-        background_tasks.add_task(
-            run_ai_task_background, KEYID, project_session_dir, str(excel_path), actual_month)
 
         return {"status": "accepted", "message": "Nạp file thành công, AI đang khởi chạy."}
     except Exception as e:
@@ -863,7 +929,7 @@ async def save_rows(req: SaveRowsRequest):
                     continue
                 if status is None:
                     raise HTTPException(status_code=404, detail=f"Không tìm thấy hồ sơ {old_id} để chuyển tệp.")
-                if status == "RUNNING":
+                if status == "RUNNING" or ai_job_is_active(old_id):
                     raise HTTPException(status_code=409, detail=f"Hồ sơ {old_id} đang chạy AI. Vui lòng đợi xử lý xong.")
 
                 for source, target in minio_storage.copy_task_for_move(old_id, old_month, new_id, new_month):
@@ -892,21 +958,77 @@ async def save_rows(req: SaveRowsRequest):
             status_code=500, detail=f"Lỗi khi lưu vào Database: {str(e)}")
 
 
+@app.post("/mep_payment/stop/{keyid}")
+def stop_ai_endpoint(keyid: str, req: StopAIRequest):
+    keyid = keyid.strip()
+    user = str(req.user_id or "").strip().casefold()
+    permissions = check_user_permission(user_id=req.user_id, roles=req.roles)
+    with ai_jobs_lock:
+        job = ai_jobs.get(keyid.upper())
+        if job is None:
+            raise HTTPException(status_code=409, detail="Hồ sơ không có lượt AI đang chạy trên worker này.")
+        if not permissions["is_admin"] and not (user and user == job.owner):
+            raise HTTPException(status_code=403, detail="Chỉ người khởi chạy AI hoặc Admin được dừng hồ sơ.")
+        request_ai_stop(keyid, job)
+    return Response(status_code=202)
+
+
+def delete_task_records(keyids):
+    task_reports = {}
+    for kid in dict.fromkeys(str(keyid).strip() for keyid in keyids if str(keyid).strip()):
+        link, month, unique_link = get_task_report_link(kid)
+        if not unique_link and not link:
+            continue
+        filename = link.removeprefix("/mep_payment/files/") if unique_link and link else ""
+        try:
+            validate_report_filename(filename)
+        except HTTPException:
+            filename = None
+        task_reports[kid] = (month, filename)
+
+    # 2. Xóa bản ghi trong Database Oracle
+    count = delete_tasks(keyids)
+
+    # 3. Dọn dẹp triệt để trên MinIO Storage
+    if minio_storage.is_available():
+        for kid, (month, filename) in task_reports.items():
+            try:
+                deleted_minio_count = minio_storage.remove_task_objects(kid, month=month, report_filename=filename)
+                if deleted_minio_count > 0:
+                    print(
+                        f"🗑️ [MinIO Cleanup] Đã xóa {deleted_minio_count} objects trên MinIO cho KEYID={kid}")
+            except Exception as m_del_err:
+                print(f"⚠️ [MinIO Cleanup Warning] {m_del_err}")
+
+    # 4. Dọn dẹp triệt để trên đĩa cứng cục bộ (Local Disk)
+    for kid, (_, filename) in task_reports.items():
+        clear_task_month(kid)
+        names = [f"{safe_id(kid)}_detail.json"]
+        if filename:
+            names.append(filename)
+        for name in names:
+            try:
+                (FINAL_REPORT_DIR / name).unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"⚠️ [Disk Cleanup] Không thể dọn {name}: {exc}")
+
+        for root in dict.fromkeys((PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR)):
+            for session in task_session_dirs(root, kid):
+                try:
+                    shutil.rmtree(session)
+                except OSError as exc:
+                    print(f"⚠️ [Disk Cleanup] Không thể dọn {session.name}: {exc}")
+
+    return count
+
+
 @app.post("/mep_payment/delete_rows")
 async def delete_rows_endpoint(req: DeleteRowsRequest):
-    """
-    Tiếp nhận danh sách KEYID cần xóa:
-    1. Dọn dẹp sạch sẽ 100% MinIO Storage (mep_payment/<month>/<keyid>/, mep_payment/<keyid>/, reports).
-    2. Dọn dẹp sạch sẽ toàn bộ file báo cáo Excel/ZIP và session trên đĩa cứng cục bộ.
-    3. Xóa bản ghi trong Database Oracle (Cascade Cleanup toàn diện).
-    """
-    if not req.keyids:
-        raise HTTPException(
-            status_code=400, detail="Vui lòng chọn ít nhất 1 dòng để xóa.")
+    keyids = list(dict.fromkeys(str(keyid).strip() for keyid in req.keyids if str(keyid).strip()))
+    if not keyids:
+        raise HTTPException(status_code=400, detail="Vui lòng chọn ít nhất 1 dòng để xóa.")
 
-    # 0. Kiểm tra quyền hạn xóa dòng
-    uid = req.user_id or req.reviewer
-    perm = check_user_permission(user_id=uid, roles=req.roles)
+    perm = check_user_permission(user_id=req.user_id or req.reviewer, roles=req.roles)
     if not perm["can_delete"]:
         raise HTTPException(
             status_code=403,
@@ -914,55 +1036,26 @@ async def delete_rows_endpoint(req: DeleteRowsRequest):
         )
 
     try:
-        task_reports = {}
-        for kid in dict.fromkeys(str(keyid).strip() for keyid in req.keyids if str(keyid).strip()):
-            link, month, unique_link = get_task_report_link(kid)
-            if not unique_link and not link:
-                continue
-            filename = link.removeprefix("/mep_payment/files/") if unique_link and link else ""
-            try:
-                validate_report_filename(filename)
-            except HTTPException:
-                filename = None
-            task_reports[kid] = (month, filename)
-
-        # 2. Xóa bản ghi trong Database Oracle
-        count = delete_tasks(req.keyids)
-
-        # 3. Dọn dẹp triệt để trên MinIO Storage
-        if minio_storage.is_available():
-            for kid, (month, filename) in task_reports.items():
-                try:
-                    deleted_minio_count = minio_storage.remove_task_objects(kid, month=month, report_filename=filename)
-                    if deleted_minio_count > 0:
-                        print(
-                            f"🗑️ [MinIO Cleanup] Đã xóa {deleted_minio_count} objects trên MinIO cho KEYID={kid}")
-                except Exception as m_del_err:
-                    print(f"⚠️ [MinIO Cleanup Warning] {m_del_err}")
-
-        # 4. Dọn dẹp triệt để trên đĩa cứng cục bộ (Local Disk)
-        for kid, (_, filename) in task_reports.items():
-            clear_task_month(kid)
-            names = [f"{safe_id(kid)}_detail.json"]
-            if filename:
-                names.append(filename)
-            for name in names:
-                try:
-                    (FINAL_REPORT_DIR / name).unlink(missing_ok=True)
-                except OSError as exc:
-                    print(f"⚠️ [Disk Cleanup] Không thể dọn {name}: {exc}")
-
-            for root in dict.fromkeys((PROJECT_STORAGE_DIR, PRIVATE_EXCEL_DIR)):
-                for session in task_session_dirs(root, kid):
-                    try:
-                        shutil.rmtree(session)
-                    except OSError as exc:
-                        print(f"⚠️ [Disk Cleanup] Không thể dọn {session.name}: {exc}")
-
+        immediate, pending = [], []
+        with ai_jobs_lock:
+            for keyid in keyids:
+                job = ai_jobs.get(keyid.upper())
+                if job is None:
+                    immediate.append(keyid)
+                else:
+                    request_ai_stop(keyid, job, delete=True)
+                    pending.append(keyid)
+        count = delete_task_records(immediate) if immediate else 0
+        if pending:
+            return JSONResponse(status_code=202, content={
+                "status": "pending",
+                "message": f"Đã gửi yêu cầu dừng và xóa {len(pending)} hồ sơ. Đã xóa ngay {count} hồ sơ."
+            })
         return {"status": "ok", "message": f"Đã xóa thành công {count} bản ghi."}
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(
-            status_code=500, detail=f"Lỗi khi xóa trong Database: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Lỗi khi xóa trong Database: {e}")
 
 
 @app.post("/mep_payment/review")
@@ -1153,7 +1246,7 @@ async def rerun_task_endpoint(
     try:
         keyid = keyid.strip()
         _, current_status = get_task_location(keyid)
-        if str(current_status).strip().upper() == "RUNNING":
+        if str(current_status).strip().upper() == "RUNNING" or ai_job_is_active(keyid):
             raise HTTPException(
                 status_code=409,
                 detail=f"Hồ sơ [{keyid}] đang chạy đối soát! Vui lòng không kích hoạt chạy lại."
@@ -1180,16 +1273,11 @@ async def rerun_task_endpoint(
         project_session_dir = PROJECT_STORAGE_DIR / new_session_name
         project_session_dir.mkdir(parents=True, exist_ok=True)
 
-        update_task_status(
-            keyid=keyid,
-            status="RUNNING",
+        enqueue_ai_job(
+            background_tasks, keyid, project_session_dir, str(excel_path), task_month or time.strftime("%Y-%m"), user_id,
             reason="Đang chạy lại AI đối soát...",
-            progress=5,
             pic=uploader_name
         )
-        task_month = task_month or time.strftime("%Y-%m")
-        background_tasks.add_task(
-            run_ai_task_background, keyid, project_session_dir, str(excel_path), task_month)
 
         return {"status": "ok", "message": f"Đã bắt đầu chạy lại tác vụ AI cho [{keyid}]."}
     except HTTPException:

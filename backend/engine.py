@@ -237,7 +237,8 @@ def run_mep_pipeline(
     # Hàm gọi ngược (Callback) đẩy % lên thanh Loading của Web
     status_callback=None,
     evidence_dir=None,      # Thư mục lưu ảnh trích xuất / bằng chứng đối soát
-    report_filename=None
+    report_filename=None,
+    stop_event=None,
 ):
     """
     Quy trình End-to-End:
@@ -250,6 +251,7 @@ def run_mep_pipeline(
     start_time = time.time()
 
     def update_status(msg, progress):
+        pdf_extractor.check_cancelled(stop_event)
         print(f"\n{msg}")
         if status_callback:
             status_callback(msg, progress)
@@ -297,7 +299,8 @@ def run_mep_pipeline(
 
                 pdf_extractor.process_single_pdf(
                     pdf_path, force_mode="drawing", out_drawing_dir=csv_drawing_dir,
-                    out_img_dir=evidence_dir, page_progress=page_progress)
+                    out_img_dir=evidence_dir, page_progress=page_progress,
+                    stop_event=stop_event)
 
         # 1B. Xử lý BBGN (Biên bản vật tư mang vào)
         existing_csv_gp = glob.glob(os.path.join(csv_gatepass_dir, "*.csv"))
@@ -310,7 +313,8 @@ def run_mep_pipeline(
                 update_status(
                     f"Đang bóc tách BBGN ({i+1}/{len(pdf_gatepasses)}): {os.path.basename(pdf_path)}", progress)
                 pdf_extractor.process_single_pdf(
-                    pdf_path, force_mode="gate_pass", out_gatepass_dir=csv_gatepass_dir, out_img_dir=evidence_dir)
+                    pdf_path, force_mode="gate_pass", out_gatepass_dir=csv_gatepass_dir, out_img_dir=evidence_dir,
+                    stop_event=stop_event)
 
         # BƯỚC 2: GOM NHÓM DỮ LIỆU CSV
         update_status(
@@ -362,6 +366,8 @@ def run_mep_pipeline(
 
         return final_excel_path
 
+    except pdf_extractor.ProcessingCancelled:
+        raise
     except Exception as e:
         error_msg = f"❌ LỖI PIPELINE: {str(e)}"
         print("\n" + traceback.format_exc())

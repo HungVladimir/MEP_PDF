@@ -428,7 +428,17 @@ def clean_ai_dataframe(df):
     return df_clean[valid_code & np.isfinite(df_clean['QTY'])]
 
 
-def call_ai_vision(task_data, *, file_name=None, page_number=None):
+class ProcessingCancelled(Exception):
+    """Người dùng đã yêu cầu dừng lượt xử lý."""
+
+
+def check_cancelled(stop_event):
+    if stop_event is not None and stop_event.is_set():
+        raise ProcessingCancelled
+
+
+def call_ai_vision(task_data, *, file_name=None, page_number=None, stop_event=None):
+    check_cancelled(stop_event)
     task_type = task_data["type"]
     case_type = task_data.get("case_type", "case1")
     img = task_data["img"]
@@ -493,12 +503,14 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
                "Authorization": f"Bearer {config.API_KEY}"}
 
     for attempt in range(config.MAX_RETRIES):
+        check_cancelled(stop_event)
         started_at = time.perf_counter()
         outcome = "error"
         try:
             response = requests.post(
                 config.API_URL, headers=headers, json=payload, timeout=120, proxies={"http": None, "https": None}
             )
+            check_cancelled(stop_event)
             response.raise_for_status()
             result_text = response.json()['choices'][0]['message']['content'].replace(
                 "```json", "").replace("```", "").strip()
@@ -554,7 +566,10 @@ def call_ai_vision(task_data, *, file_name=None, page_number=None):
                   f"lan={attempt + 1}/{config.MAX_RETRIES} thoi_gian={elapsed:.2f}s ket_qua={outcome}\n", end="")
 
         if attempt < config.MAX_RETRIES - 1:
-            time.sleep(2)
+            if stop_event is None:
+                time.sleep(2)
+            else:
+                stop_event.wait(2)
     return {"type": task_type, "data": "" if task_type == "drawing_no" else pd.DataFrame()}
 
 
@@ -651,7 +666,8 @@ def get_smart_cut_points_case2(img, max_chunk_height):
 # ==========================================
 # HÀM XỬ LÝ CHÍNH (HỖ TRỢ GỌI TỪ CLI HOẶC WEB SERVER)
 # ==========================================
-def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gatepass_dir=None, out_img_dir=None, page_progress=None):
+def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gatepass_dir=None, out_img_dir=None,
+                       page_progress=None, *, stop_event=None):
     """
     Xử lý 1 file PDF bất kỳ (Bản vẽ hoặc Gate Pass).
     """
@@ -670,6 +686,7 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
     os.makedirs(dir_img_extracted, exist_ok=True)
 
     for page_num in range(len(doc)):
+        check_cancelled(stop_event)
         page = doc[page_num]
         if page_progress:
             page_progress(page_num + 1, len(doc))
@@ -738,14 +755,20 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
         # 3. Bắn Đa luồng lên AI Server
         dfs_to_combine = []
         if tasks:
+            check_cancelled(stop_event)
             print(
                 f"-> 🚀 Bắn Đa luồng ({len(tasks)} nhiệm vụ) lên AI Server...")
             with concurrent.futures.ThreadPoolExecutor(max_workers=config.MAX_AI_WORKERS) as executor:
                 future_to_task = {
-                    executor.submit(call_ai_vision, task, file_name=file_name, page_number=page_num + 1): task
+                    executor.submit(call_ai_vision, task, file_name=file_name, page_number=page_num + 1,
+                                    stop_event=stop_event): task
                     for task in tasks
                 }
                 for future in concurrent.futures.as_completed(future_to_task):
+                    if stop_event is not None and stop_event.is_set():
+                        for pending in future_to_task:
+                            pending.cancel()
+                        break
                     task_info = future_to_task[future]
                     try:
                         res = future.result()
@@ -759,6 +782,7 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                     except Exception as e:
                         print(f"❌ {task_info['label']} bị lỗi: {e}")
 
+        check_cancelled(stop_event)
         # 4. Lưu kết quả ra CSV
         if dfs_to_combine:
             # Sắp xếp đúng thứ tự: Bảng 1 Khúc 1 -> Bảng 1 Khúc 2 -> Bảng 2 Khúc 1

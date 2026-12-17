@@ -105,6 +105,58 @@
   transition: var(--mep-transition);
 }
 
+:global(.mep-delete-confirm.theme-dark) {
+  --mep-confirm-surface: #1D1E1F;
+  --mep-confirm-border: #363637;
+  --mep-confirm-title: #E5EAF3;
+  --mep-confirm-text: #C0C4CC;
+  --mep-confirm-hover: #323334;
+  --mep-confirm-warning: #E6A23C;
+}
+
+:global(.mep-delete-confirm.theme-light) {
+  --mep-confirm-surface: #FFFFFF;
+  --mep-confirm-border: #E2E8F0;
+  --mep-confirm-title: #0F172A;
+  --mep-confirm-text: #334155;
+  --mep-confirm-hover: #F1F5F9;
+  --mep-confirm-warning: #92400E;
+}
+
+:global(.el-message-box.mep-delete-confirm) {
+  background-color: var(--mep-confirm-surface);
+  border-color: var(--mep-confirm-border);
+  --el-text-color-primary: var(--mep-confirm-title);
+  --el-text-color-regular: var(--mep-confirm-text);
+  --el-color-warning: var(--mep-confirm-warning);
+}
+
+:global(.mep-delete-confirm .el-message-box__message),
+:global(.mep-delete-confirm .el-message-box__close) {
+  color: var(--mep-confirm-text);
+}
+
+:global(.mep-delete-confirm .el-button) {
+  --el-button-bg-color: var(--mep-confirm-surface);
+  --el-button-border-color: var(--mep-confirm-border);
+  --el-button-text-color: var(--mep-confirm-text);
+  --el-button-hover-bg-color: var(--mep-confirm-hover);
+  --el-button-hover-border-color: var(--mep-confirm-text);
+  --el-button-hover-text-color: var(--mep-confirm-title);
+}
+
+:global(.mep-delete-confirm .el-button--primary) {
+  --el-button-bg-color: #B4232B;
+  --el-button-border-color: #B4232B;
+  --el-button-text-color: #FFFFFF;
+  --el-button-hover-bg-color: #922028;
+  --el-button-hover-border-color: #922028;
+  --el-button-hover-text-color: #FFFFFF;
+  --el-button-active-bg-color: #781D24;
+  --el-button-active-border-color: #781D24;
+  --el-button-active-text-color: #FFFFFF;
+}
+
 /* ====================================================================
    1. KHỐI THẺ KPI THỐNG KÊ (5 THẺ INTERACTIVE DASHBOARD CÓ KHUNG VIỀN)
    ==================================================================== */

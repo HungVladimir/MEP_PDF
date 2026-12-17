@@ -98,12 +98,18 @@
                     <i class="bi bi-box-arrow-in-down me-1"></i> Export Excel
                 </el-button>
 
+                <el-button v-if="canUpload" :size="buttonSize" type="warning" plain
+                    :loading="isStoppingAI" :disabled="!selectedJobToStop || hasDrafts" @click="handleStopAI">
+                    <i class="bi bi-stop-circle me-1"></i> Stop AI
+                </el-button>
+
                 <!-- VẠCH NGĂN CÁCH NHẸ TRÁNH BẤM NHẦM NÚT XÓA -->
                 <span v-if="canDelete" class="btn-divider"></span>
 
                 <!-- 5. NÚT DELETE (XÓA DÒNG - CHỈ HIỂN THỊ KHI CÓ QUYỀN XÓA) -->
                 <el-button v-if="canDelete" type="danger" :size="buttonSize" class="btn-delete"
-                    :disabled="hasDrafts || selectedRows.length === 0" @click="handleDelete">
+                    :disabled="hasDrafts || selectedRows.length === 0 || selectedRows.some(row => pendingUploads.has(row.KEYID))"
+                    @click="handleDelete">
                     <i class="bi bi-dash-circle me-1"></i> Delete
                 </el-button>
             </div>
@@ -204,11 +210,14 @@
                     <template #default="{ row }">
                         <el-tag v-if="row.STATUS === 'COMPLETED'" type="success" effect="light">Hoàn Tất</el-tag>
                         <div v-else-if="row.STATUS === 'RUNNING'" class="progress-cell">
-                            <el-tag type="warning" effect="dark" size="mini">Đang Xử Lý</el-tag>
+                            <el-tag type="warning" effect="dark" size="mini">
+                                {{ isStopping(row) ? 'Đang dừng' : 'Đang Xử Lý' }}
+                            </el-tag>
                             <el-progress :percentage="Number(row.PROGRESS) || 0" :stroke-width="6" :show-text="true"
                                 class="progress-bar-inline" />
                         </div>
                         <el-tag v-else-if="row.STATUS === 'WAITING'" type="info">Chờ Duyệt</el-tag>
+                        <el-tag v-else-if="row.STATUS === 'STOPPED'" type="info">Đã dừng AI</el-tag>
                         <el-tag v-else-if="row.STATUS === 'CANCEL'" type="danger">Thất Bại</el-tag>
                         <el-tag v-else type="info">{{ row.STATUS || 'Mới' }}</el-tag>
                     </template>
@@ -225,7 +234,7 @@
                             </el-tag>
                         </div>
                         <div v-else-if="row.STATUS === 'RUNNING'" class="text-warning processing-label">
-                            <i class="el-icon-loading"></i> Đang đối soát...
+                            <i class="el-icon-loading"></i> {{ isStopping(row) ? 'Đang dừng AI…' : 'Đang đối soát...' }}
                         </div>
                         <div v-else-if="row.STATUS === 'CANCEL'">
                             <el-tag type="danger" size="mini" class="cursor-pointer" @click="openDetailModal(row)">
@@ -323,7 +332,8 @@
                         <el-tag v-if="currentTask?.STATUS === 'COMPLETED'" type="success"
                             effect="dark">COMPLETED</el-tag>
                         <el-tag v-else-if="currentTask?.STATUS === 'RUNNING'" type="warning"
-                            effect="dark">RUNNING</el-tag>
+                            effect="dark">{{ isStopping(currentTask) ? 'Đang dừng AI' : 'RUNNING' }}</el-tag>
+                        <el-tag v-else-if="currentTask?.STATUS === 'STOPPED'" type="info" effect="dark">Đã dừng AI</el-tag>
                         <el-tag v-else-if="currentTask?.STATUS === 'CANCEL'" type="danger" effect="dark">CANCEL</el-tag>
                         <el-tag v-else type="info" effect="dark">{{ currentTask?.STATUS }}</el-tag>
 
@@ -731,6 +741,7 @@ const statusOptions = [
     { label: 'Chờ duyệt / Mới', value: 'WAITING' },
     { label: 'Đang xử lý', value: 'RUNNING' },
     { label: 'Hoàn tất', value: 'COMPLETED' },
+    { label: 'Đã dừng AI', value: 'STOPPED' },
     { label: 'Thất bại', value: 'CANCEL' }
 ]
 const activeKpiFilter = ref('ALL')
@@ -865,6 +876,18 @@ const startEditKeyid = (row) => {
     beginEdit(row)
 }
 const selectedRows = ref([])
+const pendingUploads = ref(new Set())
+const isStoppingAI = ref(false)
+const isStopping = row => row?.STATUS === 'RUNNING' && String(row.REASON || '').startsWith('Đang dừng AI')
+const selectedJobToStop = computed(() => {
+    const [row] = selectedRows.value
+    if (selectedRows.value.length !== 1 || !row?.KEYID || row.STATUS !== 'RUNNING' ||
+        isStopping(row) || pendingUploads.value.has(row.KEYID)) return null
+    const account = String(loginKnoxId.value || '').trim().toLowerCase()
+    const pic = String(row.PIC || '').trim().toLowerCase()
+    const displayName = String(loginUserDisplay.value || loginUserName.value || '').trim().toLowerCase()
+    return isAdmin.value || (account && (pic === account || pic === displayName)) ? row : null
+})
 const page = ref(1)
 const pageSize = ref(20)
 const total = ref(0)
@@ -1435,6 +1458,26 @@ const handleSave = async () => {
     }
 }
 
+const handleStopAI = async () => {
+    const job = selectedJobToStop.value
+    if (!job || hasDrafts.value || isStoppingAI.value) return
+    isStoppingAI.value = true
+    try {
+        await axios.post(FASTAPI_BASE_URL + '/mep_payment/stop/' + encodeURIComponent(job.KEYID), {
+            user_id: loginKnoxId.value || '',
+            roles: userRoles.value || []
+        })
+        searchRevision++
+        job.REASON = 'Đang dừng AI...'
+        ElMessage.info('Đã gửi yêu cầu dừng AI.')
+        await handleReload()
+    } catch (err) {
+        ElMessage.error(err.response?.data?.detail || err.message || 'Không thể dừng AI.')
+    } finally {
+        isStoppingAI.value = false
+    }
+}
+
 // 8. THAO TÁC DELETE (XÓA CÁC DÒNG ĐƯỢC CHỌN)
 const handleDelete = async () => {
     if (hasDrafts.value) {
@@ -1447,6 +1490,7 @@ const handleDelete = async () => {
     }
 
     const rowsToDelete = [...selectedRows.value]
+    if (rowsToDelete.some(row => pendingUploads.value.has(row.KEYID))) return
     if (rowsToDelete.length === 0) {
         ElMessage.warning("Vui lòng chọn ít nhất 1 dòng để xóa.")
         return
@@ -1454,11 +1498,19 @@ const handleDelete = async () => {
 
     const newRows = rowsToDelete.filter(r => r.isNew)
     const dbKeys = rowsToDelete.filter(r => !r.isNew && r.KEYID).map(r => r.KEYID)
+    const hasRunningJobs = rowsToDelete.some(row => row.STATUS === 'RUNNING')
     try {
         await ElMessageBox.confirm(
-            `Bạn có chắc chắn muốn xóa ${rowsToDelete.length} dòng đã chọn?`,
-            'Xác nhận xóa',
-            { confirmButtonText: 'Xác nhận', cancelButtonText: 'Hủy', type: 'warning' }
+            hasRunningJobs
+                ? `Hồ sơ đang chạy sẽ được dừng trước khi xóa ${rowsToDelete.length} dòng đã chọn.`
+                : `Bạn có chắc chắn muốn xóa ${rowsToDelete.length} dòng đã chọn?`,
+            hasRunningJobs ? 'Xác nhận dừng và xóa' : 'Xác nhận xóa',
+            {
+                confirmButtonText: hasRunningJobs ? 'Dừng và xóa' : 'Xác nhận',
+                cancelButtonText: 'Hủy',
+                type: 'warning',
+                customClass: `mep-delete-confirm ${isDarkMode.value ? 'theme-dark' : 'theme-light'}`
+            }
         )
 
         if (newRows.length > 0) {
@@ -1473,7 +1525,11 @@ const handleDelete = async () => {
                 roles: userRoles.value || []
             })
             searchRevision++
-            ElMessage.success(res.data?.message || `Đã xóa ${dbKeys.length} dòng thành công!`)
+            if (res.data?.status === 'pending') {
+                ElMessage.info(res.data.message)
+            } else {
+                ElMessage.success(res.data?.message || `Đã xóa ${dbKeys.length} dòng thành công!`)
+            }
             await handleReload()
         } else {
             ElMessage.success("Đã xóa dòng tạm khỏi bảng.")
@@ -1519,7 +1575,7 @@ const responseFilename = (response, fallback) => {
 
 const downloadingInputs = ref(new Set())
 const canDownloadInput = (row) => Boolean(row.KEYID && !row.isNew && !row.isEditing &&
-    (Number(row.HAS_INPUT_FILE) === 1 || ['RUNNING', 'COMPLETED', 'CANCEL'].includes(row.STATUS)))
+    (Number(row.HAS_INPUT_FILE) === 1 || ['RUNNING', 'COMPLETED', 'CANCEL', 'STOPPED'].includes(row.STATUS)))
 
 const handleDownloadInput = async (row) => {
     if (!canDownloadInput(row) || downloadingInputs.value.has(row.KEYID)) return
@@ -1555,7 +1611,7 @@ const handleDownloadFile = async (row) => {
     }
 }
 
-const exportStatusLabels = { COMPLETED: 'Hoàn Tất', RUNNING: 'Đang Xử Lý', WAITING: 'Chờ Duyệt', CANCEL: 'Thất Bại' }
+const exportStatusLabels = { COMPLETED: 'Hoàn Tất', RUNNING: 'Đang Xử Lý', WAITING: 'Chờ Duyệt', CANCEL: 'Thất Bại', STOPPED: 'Đã dừng AI' }
 const exportTaskRow = (row) => {
     const completed = row.STATUS === 'COMPLETED'
     const errors = Number(row.ERROR_COUNT || 0)
@@ -1633,6 +1689,7 @@ const handleUploadExcel = async (file, row) => {
         formData.append("roles", userRoles.value.join(','))
     }
 
+    pendingUploads.value.add(row.KEYID)
     row.PIC = uploader
     row.STATUS = 'RUNNING'
     row.PROGRESS = 5
@@ -1685,6 +1742,8 @@ const handleUploadExcel = async (file, row) => {
 
         stopSmartPolling()
         ElMessage.error("Lỗi khi kết nối Worker: " + (err.response?.data?.detail || err.message))
+    } finally {
+        pendingUploads.value.delete(row.KEYID)
     }
 }
 

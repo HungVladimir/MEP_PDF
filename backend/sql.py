@@ -256,17 +256,14 @@ def delete_tasks(keyids: list) -> int:
 
     sql = "DELETE FROM LOCAL_AI.MEP_PAYMENT_ANALYSIS WHERE KEYID = :KEYID"
     params_list = [{"KEYID": str(k).strip()} for k in keyids]
+    cur = None
     try:
         cur = get_cur()
         for p in params_list:
             cur.execute(sql, params=p)
-        if hasattr(cur, 'commit'):
-            cur.commit()
-        if hasattr(cur, 'connection') and hasattr(cur.connection, 'commit'):
-            try:
-                cur.connection.commit()
-            except Exception:
-                pass
+        commit = getattr(cur, 'commit', None) or getattr(getattr(cur, 'connection', None), 'commit', None)
+        if commit:
+            commit()
 
         print(
             f"[Oracle DB] Da xoa {len(keyids)} dong khoi MEP_PAYMENT_ANALYSIS.")
@@ -274,6 +271,9 @@ def delete_tasks(keyids: list) -> int:
     except Exception as e:
         print(f"[Oracle DB Error] delete_tasks: {e}")
         raise
+    finally:
+        if cur is not None:
+            cur.close()
 
 
 def update_task_status(keyid: str, status: str, error_count: int = 0, result_link: str = None, reason: str = "", progress: int = None, pic: str = None, input_file_ref: str = None):
@@ -292,7 +292,7 @@ def update_task_status(keyid: str, status: str, error_count: int = 0, result_lin
                 ERROR_COUNT  = :ERROR_COUNT,
                 RESULT_LINK  = :RESULT_LINK,
                 REASON       = :REASON,
-                RESULT_TIME  = CASE WHEN :STATUS IN ('COMPLETED', 'CANCEL') THEN SYSDATE ELSE RESULT_TIME END,
+                RESULT_TIME  = CASE WHEN :STATUS IN ('COMPLETED', 'CANCEL', 'STOPPED') THEN SYSDATE ELSE RESULT_TIME END,
                 UPLOAD_TIME  = CASE WHEN :STATUS = 'WAITING' THEN SYSDATE ELSE UPLOAD_TIME END
             WHERE KEYID = :KEYID
         """
