@@ -265,12 +265,17 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                 excess_payment = EXCESS_PAYMENT_NOTE.fullmatch(note_val)
                 if excess_payment:
                     kind, breakdown = excess_payment.groups()
+                    subject = code_val
+                    extra = row.get("Phụ trội")
+                    remark = row.get("Remark")
+                    if kind == "Thừa item thanh toán" and code_val.startswith("G") and (pd.notna(extra) or pd.notna(remark)):
+                        subject = f"{code_val} [PT:{extra if pd.notna(extra) else 'Trống'}, RM:{remark if pd.notna(remark) else 'Trống'}]"
                     for entry in re.split(r"\s*\|\s*|\n", breakdown):
                         drawing, separator, amount = entry.rpartition(" = ")
                         if separator:
                             drawing = drawing.strip().removeprefix("BV ").strip()
                             amount = amount.strip()
-                            message = (f"{kind} BV {drawing}: {code_val} có trong Sheet 3, "
+                            message = (f"{kind} BV {drawing}: {subject} có trong Sheet 3, "
                                        f"không có trên bản vẽ (AI:0 | Ven:{amount})")
                             additional_notes.append((kind, drawing, amount, message))
                 mismatch_ml_multi = MISMATCH_ML_NOTE.fullmatch(note_val)
