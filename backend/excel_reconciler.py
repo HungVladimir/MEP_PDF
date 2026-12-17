@@ -201,8 +201,11 @@ def aggregate_gate_pass_data(gatepass_csv_dir):
 def get_actual_sheet_name(excel_path, target_sheet_name):
     """Hàm so khớp mờ (Fuzzy Match) tên Sheet."""
     try:
-        xls = pd.ExcelFile(excel_path, engine="calamine")
-        all_sheets = xls.sheet_names
+        if isinstance(excel_path, pd.ExcelFile):
+            all_sheets = excel_path.sheet_names
+        else:
+            with pd.ExcelFile(excel_path, engine="calamine") as workbook:
+                all_sheets = workbook.sheet_names
         target_clean = str(target_sheet_name).lower().replace(" ", "")
 
         for sheet in all_sheets:
@@ -221,112 +224,122 @@ def get_actual_sheet_name(excel_path, target_sheet_name):
 # ==========================================
 
 
+def vendor_header_layout(header, merges, drawing_names, code_col_name):
+    """Chọn cột bản vẽ trong vùng tiêu đề Sheet 3 và kiểm tra mã trùng."""
+    def label(value):
+        return "" if pd.isna(value) else "".join(unicodedata.normalize("NFC", str(value)).casefold().split())
+
+    labels = [[label(value) for value in row] for row in header]
+    code_label = label(code_col_name)
+    code_candidates = [(row, col) for row, cells in enumerate(labels)
+                       for col, value in enumerate(cells) if code_label in value]
+    if not code_candidates:
+        raise ValueError(f"Không tìm thấy cột '{code_col_name}' trong 20 dòng đầu của file Vendor.")
+    code_row, code_col = next(((row, col) for row, col in code_candidates if labels[row][col] == code_label),
+                              code_candidates[0])
+
+    drawing_title = re.compile(r"(?:bảnvẽ|bv|drawingno)[.:\-]?\w|dw[0-9]+$")
+    drawing_headings = {"bảnvẽ", "sốbảnvẽ", "bv", "drawing", "drawings", "drawingno", "drawingno.",
+                        "khốilượngtheobảnvẽ"}
+    extra_label = label(config.VENDOR_COL_EXTRA)
+    remark_label = label(config.VENDOR_COL_REMARK)
+    upper_labels = labels[code_row].copy()
+    merged_header = False
+    previous_columns = set()
+    for (first_row, first_col), (last_row, last_col) in merges:
+        if first_row == code_row - 1 and last_row >= code_row and first_col < len(upper_labels):
+            previous_columns.add(first_col)
+        if first_row != code_row or first_col >= len(upper_labels):
+            continue
+        heading = upper_labels[first_col]
+        for col in range(first_col + 1, min(last_col + 1, len(upper_labels))):
+            upper_labels[col] = heading
+        if last_row > code_row and (first_col == code_col or heading in drawing_headings or
+                                   extra_label in heading or remark_label in heading or drawing_title.match(heading)):
+            merged_header = True
+
+    header_end = code_row
+    if code_row + 1 < len(labels) and not labels[code_row + 1][code_col]:
+        next_labels = labels[code_row + 1]
+        split_header = any(
+            value and (not above or above in drawing_headings) and
+            (drawing_title.match(value) or extra_label in value or remark_label in value)
+            for value, above in zip(next_labels, upper_labels)
+        )
+        if merged_header or split_header or any(heading in drawing_headings for heading in upper_labels):
+            header_end += 1
+
+    pdf_drawings = {}
+    ocr_alternatives = {}
+    for name in drawing_names:
+        key = drawing_number_key(name)
+        if key in pdf_drawings:
+            raise ValueError(f"Hai bản vẽ PDF '{pdf_drawings[key]}' và '{name}' cùng số '{key}'.")
+        pdf_drawings[key] = name
+        if re.fullmatch(r"DW[0-9O]+", key) and "O" in key and any(char.isdigit() for char in key):
+            ocr_alternatives[key] = drawing_number_key(key.replace("O", "0"))
+
+    candidate_cells = [(code_row, col) for col in range(len(upper_labels)) if col != code_col]
+    candidate_cells += [(code_row - 1, col) for col in sorted(previous_columns) if col != code_col]
+    if header_end > code_row:
+        candidate_cells += [(header_end, col) for col, above in enumerate(upper_labels)
+                            if col != code_col and (not above or above in drawing_headings)]
+
+    columns = {code_col: config.VENDOR_COL_CODE}
+    drawing_columns = {}
+    accepted_keys = set(pdf_drawings) | set(ocr_alternatives.values())
+    for row, col in candidate_cells:
+        value = labels[row][col]
+        if not value or col in columns or col in drawing_columns.values():
+            continue
+        if extra_label in value:
+            if 'VENDOR_EXTRA' not in columns.values():
+                columns[col] = 'VENDOR_EXTRA'
+        elif remark_label in value:
+            if 'VENDOR_REMARK' not in columns.values():
+                columns[col] = 'VENDOR_REMARK'
+        else:
+            key = drawing_number_key(header[row][col])
+            in_drawing_group = row > code_row and upper_labels[col] in drawing_headings
+            is_named_drawing = drawing_title.match(value) or (in_drawing_group and key.isdigit())
+            if value in drawing_headings or not key or (key not in accepted_keys and not is_named_drawing):
+                continue
+            previous_col = drawing_columns.get(key)
+            if previous_col is not None and previous_col != col:
+                raise ValueError(f"Sheet 3 có hai cột {get_column_letter(previous_col + 1)} và "
+                                 f"{get_column_letter(col + 1)} cùng số bản vẽ '{key}'.")
+            drawing_columns[key] = col
+
+    matched_drawings = {key: pdf_drawings.get(key, key) for key in drawing_columns}
+    for original, corrected in ocr_alternatives.items():
+        if original in drawing_columns or corrected not in drawing_columns:
+            continue
+        if corrected in pdf_drawings or matched_drawings[corrected] != corrected:
+            raise ValueError(f"Bản vẽ PDF '{pdf_drawings[original]}' trùng cột Excel với số '{corrected}'.")
+        matched_drawings[corrected] = pdf_drawings[original]
+
+    for key, col in drawing_columns.items():
+        columns[col] = matched_drawings[key]
+    return columns, list(matched_drawings.values()), header_end
+
+
 def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_name):
-    """Rải Radar tìm tọa độ các cột trên file Vendor."""
-    actual_sheet = get_actual_sheet_name(excel_path, sheet_name)
-    print(
-        f"-> Đang quét Radar tìm cột trên file Vendor (Sheet: {actual_sheet})...")
-
-    df_raw = pd.read_excel(excel_path, sheet_name=actual_sheet,
-                           header=None, nrows=20, engine="calamine")
-
-    code_idx = None
-    code_row = None
-    extra_idx = None
-    remark_idx = None
-    drawing_indices = {}
-    max_header_row = 0
-
-    search_code = str(config.VENDOR_COL_CODE).lower().replace(' ', '')
-    search_extra = str(config.VENDOR_COL_EXTRA).lower().replace(' ', '')
-    search_remark = str(config.VENDOR_COL_REMARK).lower().replace(' ', '')
-
-    pdf_drawings = {drawing_number_key(name): name for name in drawing_names}
-
-    for row_idx in range(len(df_raw)):
-        if code_idx is not None and row_idx > code_row + 1:
-            break
-
-        for col_idx in range(len(df_raw.columns)):
-            if pd.isna(df_raw.iloc[row_idx, col_idx]):
-                continue
-
-            cell_val_clean = str(df_raw.iloc[row_idx, col_idx]).lower().replace(
-                '\n', '').replace(' ', '')
-            # Xử lý trường hợp Pandas đọc số 1 thành "1.0" trên dòng header
-            if cell_val_clean.endswith('.0') and cell_val_clean[:-2].isdigit():
-                cell_val_clean = cell_val_clean[:-2]
-
-            # TÌM CỘT CODE
-            if code_idx is None and search_code in cell_val_clean:
-                code_idx = col_idx
-                code_row = row_idx
-                max_header_row = max(max_header_row, row_idx)
-                print(f"+ Đã chốt cột Code tại vị trí: {col_idx}")
-                continue
-
-            # TÌM CỘT PHỤ TRỘI
-            if extra_idx is None and (search_extra in cell_val_clean):
-                extra_idx = col_idx
-                max_header_row = max(max_header_row, row_idx)
-                print(f"+ Đã chốt cột Phụ trội (Vendor) tại vị trí: {col_idx}")
-                continue
-
-            # TÌM CỘT REMARK
-            if remark_idx is None and (search_remark in cell_val_clean):
-                remark_idx = col_idx
-                max_header_row = max(max_header_row, row_idx)
-                print(f"+ Đã chốt cột Remark (Vendor) tại vị trí: {col_idx}")
-                continue
-
-            value = df_raw.iloc[row_idx, col_idx]
-            drawing_key = drawing_number_key(value)
-            named_drawing = re.match(r"^(?:bảnvẽ|bv|drawingno)[.:\-]?\w", cell_val_clean)
-            anchored = code_row is not None and abs(row_idx - code_row) <= 1
-            if drawing_key and (named_drawing or drawing_key in pdf_drawings and
-                                (not drawing_key.isdigit() or anchored)):
-                name = pdf_drawings.get(drawing_key, drawing_key)
-                if name not in drawing_indices and col_idx not in drawing_indices.values():
-                    drawing_indices[name] = col_idx
-                    max_header_row = max(max_header_row, row_idx)
-                    print(f"+ Tóm được cột bản vẽ '{name}' tại vị trí cột số {col_idx}")
-
-    if code_idx is None:
-        raise ValueError(
-            f"❌ Không tìm thấy cột '{code_col_name}' trong 20 dòng đầu của file Vendor!")
-
-    base_pairs = [(code_idx, config.VENDOR_COL_CODE)]
-    if extra_idx is not None:
-        base_pairs.append((extra_idx, 'VENDOR_EXTRA'))
-    else:
-        print(
-            "ℹ️ Bản Vendor hiện tại CHƯA có cột Phụ trội -> Tự động gộp chung khi đối soát.")
-
-    if remark_idx is not None:
-        base_pairs.append((remark_idx, 'VENDOR_REMARK'))
-    else:
-        print("ℹ️ Bản Vendor hiện tại CHƯA có cột Remark -> Tự động bỏ qua khi đối soát.")
-
-    col_pairs = sorted(
-        base_pairs + [(idx, name) for name, idx in drawing_indices.items()],
-        key=lambda x: x[0]
-    )
-    usecols = [pair[0] for pair in col_pairs]
-    col_names = [pair[1] for pair in col_pairs]
-
-    df_vendor = pd.read_excel(
-        excel_path,
-        sheet_name=actual_sheet,
-        header=None,
-        usecols=usecols,
-        skiprows=max_header_row + 1,
-        names=col_names,
-        dtype={config.VENDOR_COL_CODE: str},
-        engine="calamine"
-    )
+    """Tìm vị trí cột và đọc khối lượng Sheet 3."""
+    with pd.ExcelFile(excel_path, engine="calamine") as workbook:
+        actual_sheet = get_actual_sheet_name(workbook, sheet_name)
+        print(f"-> Đang tìm cột khối lượng trong sheet '{actual_sheet}'...")
+        sheet = workbook.book.get_sheet_by_name(actual_sheet)
+        header = sheet.to_python(skip_empty_area=False, nrows=20)
+        merges = getattr(sheet, "merged_cell_ranges", None) or ()
+        columns, vendor_drawings, header_end = vendor_header_layout(header, merges, drawing_names, code_col_name)
+        usecols = sorted(columns)
+        df_vendor = workbook.parse(
+            sheet_name=actual_sheet, header=None, usecols=usecols, skiprows=header_end + 1,
+            names=[columns[col] for col in usecols], dtype={config.VENDOR_COL_CODE: str},
+        )
 
     df_vendor = df_vendor.dropna(subset=[config.VENDOR_COL_CODE])
-    df_vendor.attrs["vendor_drawings"] = list(drawing_indices)
+    df_vendor.attrs["vendor_drawings"] = vendor_drawings
     return df_vendor
 
 # ==========================================

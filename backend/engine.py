@@ -289,6 +289,7 @@ def run_mep_pipeline(
             update_status(
                 f"-> ⚡ Đã có {len(existing_csv_drawings)} CSV Bản vẽ. Bỏ qua gọi AI...", 0.25)
         else:
+            seen_drawings = {}
             for i, pdf_path in enumerate(pdf_drawings):
                 def page_progress(page, total):
                     fraction = (i + (page - 1) / total) / len(pdf_drawings)
@@ -299,7 +300,7 @@ def run_mep_pipeline(
 
                 pdf_extractor.process_single_pdf(
                     pdf_path, force_mode="drawing", out_drawing_dir=csv_drawing_dir,
-                    out_img_dir=evidence_dir, page_progress=page_progress,
+                    out_img_dir=evidence_dir, page_progress=page_progress, seen_drawings=seen_drawings,
                     stop_event=stop_event)
 
         # 1B. Xử lý BBGN (Biên bản vật tư mang vào)

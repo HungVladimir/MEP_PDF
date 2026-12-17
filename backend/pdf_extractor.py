@@ -386,10 +386,15 @@ def extract_drawing_no_tier1(page):
         print(
             f"   [Debug] Text dò được ở vùng ROI:\n   >>> {repr(text.strip())}")
 
-    match = re.search(r"DRAWING\s*NO\.?([\s\S]+)", text, re.IGNORECASE) or re.search(
-        r"BẢN\s*VẼ([\s\S]+)", text, re.IGNORECASE)
+    match = re.search(r"DRAWING\s*NO\.?([\s\S]+)", text, re.IGNORECASE)
     if not match:
-        match = re.search(r"^[ \t]*BV[ \t]*[:.\-]?[ \t]*([0-9]+)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
+        match = re.search(r"^[ \t]*(?:BẢN[ \t]*VẼ|BV)[ \t]*[:.\-]?[ \t]*([0-9]+(?:/[0-9]+)?)[ \t]*$",
+                          text, re.IGNORECASE | re.MULTILINE)
+    if not match:
+        dw_number = re.search(r"^[ \t]*DW[ \t]*([0-9]+)[ \t]*$", text, re.IGNORECASE | re.MULTILINE)
+        if dw_number:
+            return f"DW{dw_number[1]}"
+        match = re.search(r"BẢN\s*VẼ([\s\S]+)", text, re.IGNORECASE)
     if match:
         for line in match.group(1).split('\n'):
             line = line.strip()
@@ -667,7 +672,7 @@ def get_smart_cut_points_case2(img, max_chunk_height):
 # HÀM XỬ LÝ CHÍNH (HỖ TRỢ GỌI TỪ CLI HOẶC WEB SERVER)
 # ==========================================
 def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gatepass_dir=None, out_img_dir=None,
-                       page_progress=None, *, stop_event=None):
+                       page_progress=None, *, seen_drawings=None, stop_event=None):
     """
     Xử lý 1 file PDF bất kỳ (Bản vẽ hoặc Gate Pass).
     """
@@ -684,6 +689,8 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
     os.makedirs(dir_csv_drawings, exist_ok=True)
     os.makedirs(dir_csv_gatepass, exist_ok=True)
     os.makedirs(dir_img_extracted, exist_ok=True)
+    if seen_drawings is None:
+        seen_drawings = {}
 
     for page_num in range(len(doc)):
         check_cancelled(stop_event)
@@ -806,6 +813,14 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
                     drawing_no = re.sub(
                         r'[\\/*?:"<>|]', "", str(drawing_no)).strip()
 
+                drawing_key = ut.drawing_number_key(drawing_no)
+                location = f"{file_name} trang {page_num+1} ({drawing_no})"
+                if drawing_key in seen_drawings:
+                    doc.close()
+                    raise ValueError(f"Hai trang PDF cùng số bản vẽ '{drawing_key}': "
+                                     f"{seen_drawings[drawing_key]} và {location}.")
+                seen_drawings[drawing_key] = location
+
                 duplicates = final_df.duplicated(
                     subset=["SDAC_CODE", "QTY", "PHU_TROI", "REMARK"], keep='first')
                 # Các dòng G giống nhau vẫn được cộng vào khối lượng của bản vẽ.
@@ -819,6 +834,7 @@ def process_single_pdf(pdf_path, force_mode=None, out_drawing_dir=None, out_gate
         else:
             print("⚠️ Không bóc tách được dữ liệu bảng nào ở trang này.")
 
+    doc.close()
     print(
         f"⏱️ HOÀN TẤT FILE {file_name} (Thời gian: {time.time() - start_time:.2f}s)")
 
@@ -846,8 +862,9 @@ def run_extraction_pipeline():
 
     print(
         f"🚀 Tìm thấy {len(tasks_queue)} file PDF. Bắt đầu quy trình bóc tách...\n")
+    seen_drawings = {}
     for pdf_path, mode in tasks_queue:
-        process_single_pdf(pdf_path, force_mode=mode)
+        process_single_pdf(pdf_path, force_mode=mode, seen_drawings=seen_drawings)
 
     print(
         f"\n🏁 XONG TOÀN BỘ BƯỚC BÓC TÁCH PDF! Tổng thời gian: {(time.time() - total_start):.2f} giây")

@@ -21,7 +21,10 @@ def clean_vietnamese_filename(text):
 
 
 def numeric_drawing_number(value):
-    """Lấy số bản vẽ dạng 1, 01, Bản vẽ -1 hoặc BV01."""
+    """Chuẩn hóa 1, 01, Bản vẽ 1, Bản vẽ 01, Bản vẽ -1, BV1, BV01 và BV 01 thành 1.
+
+    Tiền tố được nhận diện không phân biệt hoa thường. Mã như 0105 được giữ nguyên.
+    """
     text = unicodedata.normalize("NFC", str(value)).strip()
     match = re.fullmatch(r"(?:(?:BẢN\s*VẼ|BV)\s*[:.\-]?\s*|-\s*)?([0-9]+)", text, re.IGNORECASE)
     if not match:
@@ -36,6 +39,9 @@ def drawing_number_key(value):
     text = re.sub(r"^(?:BẢN\s*VẼ|DRAWING\s*NO\.?|BV)\s*[:.\-]?\s*", "", text)
     if text.endswith(".0") and text[:-2].isdigit():
         text = text[:-2]
+    dw_number = re.fullmatch(r"DW\s*([0-9]+)", text)
+    if dw_number:
+        text = dw_number[1]
     text = re.sub(r"[^\w.\-]", "", text)
     return numeric_drawing_number(text) or text
 
