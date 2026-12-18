@@ -3,6 +3,7 @@ import re
 import glob
 import math
 import unicodedata
+from collections import defaultdict
 import pandas as pd
 from openpyxl import load_workbook
 from openpyxl.styles import PatternFill, Alignment, Border, Side, Font
@@ -401,6 +402,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
         str).str.strip().str.upper()
     valid_codes = {code for code in df_report['SDAC Code'].unique() if not G_CODE.fullmatch(code)}
     labor_pairs = set()
+    boq_material_codes = None
 
     if master_data_path and os.path.exists(master_data_path):
         print("-> Đang ánh xạ thông tin vật tư & Giá từ MapData...")
@@ -447,6 +449,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
         if key_col is not None:
             df_master[key_col] = df_master[key_col].astype(
                 str).str.strip().str.upper()
+            boq_material_codes = {code for code in df_master[key_col] if code.startswith("M")}
             labor_col = master_columns.get("SDAC Code nhân công")
             if labor_col is not None:
                 mapping = df_master[[key_col, labor_col]].dropna()
@@ -503,6 +506,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
     final_columns = base_cols + summary_cols + drawing_columns
     report = df_report[final_columns].copy()
     report.attrs["labor_pairs"] = labor_pairs
+    report.attrs["boq_material_codes"] = boq_material_codes
     return report
 
 # ==========================================
@@ -742,53 +746,131 @@ def add_report_costs(ws, border):
                 f'=IF(COUNT({price_l},{qty})=2,{price_l}*{qty}*(1+IFERROR(VALUE({extra}),0)),"")')
 
 
+def payment_quantity(value):
+    """Đọc khối lượng và phân biệt ô trống với ô có số 0."""
+    try:
+        qty = float(value)
+    except (TypeError, ValueError):
+        return None
+    return qty if math.isfinite(qty) else None
+
+
+def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
+    """Suy khối lượng nhân công từ bản vẽ rồi so với dòng L trong Sheet 3."""
+    labor_by_material = defaultdict(set)
+    for material, labor in df_ai.attrs.get("labor_pairs", ()):
+        labor_by_material[material].add(labor)
+    # Một mã M có một mã L. Nhiều mã M có thể dùng chung mã L.
+    labor_by_material = {material: next(iter(labors)) for material, labors in labor_by_material.items()
+                         if len(labors) == 1}
+    materials_by_labor = defaultdict(list)
+    for material, labor in sorted(labor_by_material.items()):
+        materials_by_labor[labor].append(material)
+    boq_materials = df_ai.attrs.get("boq_material_codes")
+
+    expected = defaultdict(lambda: defaultdict(float))
+    pdf_labors = defaultdict(float)
+    missing_boq = defaultdict(float)
+    for _, row in df_ai.iterrows():
+        code = str(row["SDAC Code"]).strip().upper()
+        labor = labor_by_material.get(code)
+        missing_material = boq_materials is not None and code.startswith("M") and code not in boq_materials
+        if not labor and code not in materials_by_labor and not missing_material:
+            continue
+        extra = norm_extra(row.get("Phụ trội", ""))
+        for drawing in drawing_columns:
+            qty = payment_quantity(row[drawing])
+            if not qty:
+                continue
+            if labor:
+                expected[labor, extra, drawing][code] += qty
+            elif missing_material:
+                missing_boq[code, extra, drawing] += qty
+            else:
+                pdf_labors[code, extra, drawing] += qty
+
+    paid = defaultdict(float)
+    for _, row in df_vendor.iterrows():
+        labor = str(row[config.VENDOR_COL_CODE]).strip().upper()
+        if labor not in materials_by_labor:
+            continue
+        extra = norm_extra(row.get("VENDOR_EXTRA", ""))
+        for drawing in vendor_drawings:
+            qty = payment_quantity(row[drawing])
+            if qty is not None:
+                paid[labor, extra, drawing] += qty
+
+    notes = defaultdict(dict)
+    for (material, extra, drawing), qty in missing_boq.items():
+        if round(qty, 2):
+            notes[material, extra, "Chưa có code M trong BOQ"][drawing] = (
+                f"{material} trên PDF = {qty:g} (Ven:—)"
+            )
+
+    drawings = dict.fromkeys([*drawing_columns, *vendor_drawings])
+    drawing_order = {drawing: index for index, drawing in enumerate(drawings)}
+    keys = expected.keys() | paid.keys() | pdf_labors.keys()
+    for key in sorted(keys, key=lambda key: (key[0], key[1], drawing_order[key[2]])):
+        labor, extra, drawing = key
+        source = {code: qty for code, qty in expected.get(key, {}).items() if qty}
+        m_qty = round(sum(source.values()), 2)
+        l_qty = round(paid.get(key, 0.0), 2)
+        pdf_l_qty = round(pdf_labors.get(key, 0.0), 2)
+        if m_qty == l_qty and (source or not pdf_l_qty):
+            continue
+
+        if not source:
+            origin = "Sheet 3" if l_qty else "PDF"
+            qty = l_qty or pdf_l_qty
+            kind = "Thiếu khối lượng code M"
+            materials = ", ".join(materials_by_labor[labor])
+            message = f"{labor} trong {origin} = {qty:g} | PDF thiếu khối lượng của {materials} theo BOQ"
+        else:
+            material_detail = " | ".join(f"{code} = {qty:g}" for code, qty in sorted(source.items()))
+            if key not in paid:
+                kind = "Thiếu item nhân công"
+                message = f"{labor} chưa có khối lượng trong Sheet 3 | Cần {m_qty:g} từ PDF · {material_detail}"
+            elif not l_qty:
+                kind = "Thiếu khối lượng code L"
+                message = f"{labor} trong Sheet 3 = 0 | Cần {m_qty:g} từ PDF · {material_detail}"
+            else:
+                kind = "Lệch KL vật tư–nhân công"
+                material_label = next(iter(source)) if len(source) == 1 else "PDF"
+                message = f"Vật tư {material_label} = {m_qty:g} | Nhân công {labor} = {l_qty:g} trong Sheet 3"
+                if len(source) > 1:
+                    message += f" | {material_detail}"
+        notes[labor, extra, kind][drawing] = f"{message} (Ven:{l_qty:g})"
+
+    rows = []
+    for (code, extra, kind), issues in notes.items():
+        lines = [f"{kind} BV {drawing} [PT:{extra or '0%'}]: {message}"
+                 for drawing, message in sorted(issues.items(), key=lambda item: drawing_order[item[0]])]
+        rows.append((code, list(issues), "\n".join(lines), extra, ""))
+    return rows
+
+
 def additional_payment_rows(df_ai, df_vendor, drawing_columns):
-    """Bổ sung lỗi chỉ xuất hiện khi kiểm tra ngược Sheet 3 hoặc so mã M–L."""
+    """Bổ sung lỗi khi kiểm tra ngược Sheet 3 và đối soát M–L."""
     vendor_drawings = df_vendor.attrs.get("vendor_drawings", [col for col in drawing_columns if col in df_vendor])
-    vendor_codes = set()
     paid_qty = {}
-    vendor_material_qty = {}
-
-    def number(value):
-        try:
-            parsed = float(value)
-        except (TypeError, ValueError):
-            return 0.0
-        return parsed if math.isfinite(parsed) else 0.0
-
     for _, row in df_vendor.iterrows():
         code = str(row[config.VENDOR_COL_CODE]).strip().upper()
         is_g_code = bool(G_CODE.fullmatch(code))
-        if not (code.startswith(("M", "L")) or is_g_code):
+        if not (code.startswith("M") or is_g_code):
             continue
-        vendor_codes.add(code)
         extra = norm_extra(row.get("VENDOR_EXTRA", "")) if is_g_code else ""
         remark = norm_remark(row.get("VENDOR_REMARK", "")) if is_g_code else ""
         amounts = paid_qty.setdefault((code, extra, remark), dict.fromkeys(vendor_drawings, 0.0))
-        labor_basis = None
-        # Vật tư SDV vẫn được đối soát với PDF, riêng M–L dùng lượng vật tư vendor kê.
-        if code.startswith("M") and "SDV" not in str(row.get("VENDOR_REMARK", "")).upper():
-            labor_basis = vendor_material_qty.setdefault(code, dict.fromkeys(vendor_drawings, 0.0))
         for drawing in vendor_drawings:
-            amount = number(row[drawing])
-            amounts[drawing] += amount
-            if labor_basis is not None:
-                labor_basis[drawing] += amount
+            amounts[drawing] += payment_quantity(row[drawing]) or 0.0
 
     pdf_codes = set(df_ai["SDAC Code"].astype(str).str.strip().str.upper())
     pdf_drawings = set(drawing_columns)
-    pdf_g_groups = set()
-    pdf_vendor_qty = {}
-    for _, row in df_ai.iterrows():
-        code = str(row["SDAC Code"]).strip().upper()
-        if G_CODE.fullmatch(code):
-            pdf_g_groups.add((code, norm_extra(row.get("Phụ trội", "")), norm_remark(row.get("Remark", ""))))
-            continue
-        if "SDV" in str(row.get("Remark", "")).upper():
-            continue
-        amounts = pdf_vendor_qty.setdefault(code, dict.fromkeys(drawing_columns, 0.0))
-        for drawing in drawing_columns:
-            amounts[drawing] += number(row[drawing])
+    pdf_g_groups = {
+        (str(row["SDAC Code"]).strip().upper(), norm_extra(row.get("Phụ trội", "")),
+         norm_remark(row.get("Remark", "")))
+        for _, row in df_ai.iterrows() if G_CODE.fullmatch(str(row["SDAC Code"]).strip().upper())
+    }
 
     rows = []
     for code, extra, remark in sorted(paid_qty):
@@ -811,43 +893,9 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             note = f"{label} (không có trên PDF):\n" + "\n".join(lines)
             rows.append((code, [drawing for drawing, _ in quantities], note, extra, remark))
 
-    pairs = df_ai.attrs.get("labor_pairs", set())
-    materials, labor_codes = {}, {}
-    for material, labor in pairs:
-        materials.setdefault(material, set()).add(labor)
-        labor_codes.setdefault(labor, set()).add(material)
-    for material in sorted(materials.keys() & pdf_codes):
-        if len(materials[material]) != 1:
-            continue
-        labor = next(iter(materials[material]))
-        if len(labor_codes[labor]) != 1:
-            continue
-        missing = {}
-        mismatches = []
-        for drawing in vendor_drawings:
-            m_qty = round(vendor_material_qty.get(material, {}).get(drawing, 0), 2)
-            l_qty = round(paid_qty.get((labor, "", ""), {}).get(drawing, 0), 2)
-            if labor not in vendor_codes:
-                expected = m_qty or round(pdf_vendor_qty.get(material, {}).get(drawing, 0), 2)
-                if expected:
-                    missing[drawing] = expected
-            elif material in vendor_codes and m_qty != l_qty:
-                mismatches.append((drawing, m_qty, l_qty))
-        if len(mismatches) == 1:
-            drawing, m_qty, l_qty = mismatches[0]
-            rows.append((labor, [drawing],
-                         f"Lệch KL vật tư–nhân công BV {drawing}: "
-                         f"Vật tư {material} = {m_qty:g} | Nhân công {labor} = {l_qty:g} (Ven:{l_qty:g})", "", ""))
-        elif mismatches:
-            lines = [f"BV {drawing}: M={m_qty:g} | L={l_qty:g}" for drawing, m_qty, l_qty in mismatches]
-            note = f"Lệch M–L ({material}):\n" + "\n".join(lines)
-            rows.append((labor, [drawing for drawing, _, _ in mismatches], note, "", ""))
-        if missing:
-            amounts = [f"BV {drawing} = {qty:g}" for drawing, qty in missing.items()]
-            lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
-            note = f"Thiếu item nhân công của vật tư ({material}) : " + "\n".join(lines)
-            rows.append((labor, list(missing), note, "", ""))
+    rows.extend(material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings))
     return rows
+
 
 
 def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns, dict_gatepass=None):

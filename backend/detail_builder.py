@@ -14,8 +14,9 @@ def safe_id(keyid: str) -> str:
 
 
 ADDITIONAL_PAYMENT_NOTE = re.compile(
-    r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch (?:KL|khối lượng) vật tư–nhân công)"
-    r"(?: BV ([^:]+))?: .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
+    r"^(Thừa item (?:thanh toán|vật tư)|Thiếu item nhân công|Lệch (?:KL|khối lượng) vật tư–nhân công"
+    r"|Thiếu khối lượng code [ML]|Chưa có code M trong BOQ)"
+    r"(?: BV ([^:\n]+?)(?: \[PT:[^\]\n]*\])?)?: .*\((?:AI:0 \| )?Ven:([^()]+)\)$"
 )
 MISSING_LABOR_NOTE = re.compile(
     r"Thiếu item nhân công (của vật tư|theo BOQ) \(([^()]+)\)(?: : |\n)(.+)", re.DOTALL
@@ -243,14 +244,15 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                 if unit_val.lower() == 'nan':
                     unit_val = ""
 
-                additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(note_val)
-                if additional:
+                additional_notes = []
+                for line in note_val.splitlines():
+                    additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(line)
+                    if not additional:
+                        continue
                     kind, drawing, ven = additional.groups()
                     if kind == "Lệch khối lượng vật tư–nhân công":
                         kind = "Lệch KL vật tư–nhân công"
-                    additional_notes = [(kind, drawing or "Chung", ven, note_val)]
-                else:
-                    additional_notes = []
+                    additional_notes.append((kind, drawing or "Chung", ven, line))
                 missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
                 if missing_labor:
                     wording, material, breakdown = missing_labor.groups()
@@ -295,6 +297,9 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                         excess_material = kind in ("Thừa item vật tư", "Thừa item thanh toán")
                         ai_qty = "0" if excess_material else "—"
                         if kind == "Lệch KL vật tư–nhân công":
+                            extra = row.get("Phụ trội")
+                            if "[PT:" not in message and pd.notna(extra) and str(extra).strip():
+                                message = f"{message} [PT:{extra}]"
                             amounts = re.search(r"Vật tư \S+ = (\S+) \| Nhân công \S+ = (\S+)", message)
                             diff = kind
                             if amounts:
@@ -302,6 +307,8 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                                     diff = f"Chênh {round(float(amounts[2]) - float(amounts[1]), 2):g}"
                                 except ValueError:
                                     pass
+                        elif kind.startswith("Thiếu khối lượng code "):
+                            diff = "Thiếu khối lượng"
                         else:
                             diff = "Thừa mã" if excess_material else "Thiếu mã"
                         error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
