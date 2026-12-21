@@ -13,6 +13,7 @@ from utils import drawing_number_key
 
 
 G_CODE = re.compile(r"G[0-9]{2}-[0-9]{8}")
+NOTE_COLUMN_WIDTH = 35
 
 
 def get_unique_path(base_path):
@@ -449,7 +450,7 @@ def format_master_report(df_pivot, drawing_columns, master_data_path):
         if key_col is not None:
             df_master[key_col] = df_master[key_col].astype(
                 str).str.strip().str.upper()
-            boq_material_codes = {code for code in df_master[key_col] if code.startswith("M")}
+            boq_material_codes = {code for code in df_master[key_col].dropna() if code.startswith("M")}
             labor_col = master_columns.get("SDAC Code nhân công")
             if labor_col is not None:
                 mapping = df_master[[key_col, labor_col]].dropna()
@@ -654,7 +655,7 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
         "remark": 10,
         "chi phí vật tư": 18,
         "chi phí nhân công": 20,
-        "note": 35,
+        "note": NOTE_COLUMN_WIDTH,
         "kết luận đối soát": 38,
     }
 
@@ -843,9 +844,21 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
 
     rows = []
     for (code, extra, kind), issues in notes.items():
-        lines = [f"{kind} BV {drawing} [PT:{extra or '0%'}]: {message}"
-                 for drawing, message in sorted(issues.items(), key=lambda item: drawing_order[item[0]])]
-        rows.append((code, list(issues), "\n".join(lines), extra, ""))
+        batch_drawings, lines = [], []
+        wrapped_lines = 0
+        for drawing, message in sorted(issues.items(), key=lambda item: drawing_order[item[0]]):
+            line = f"{kind} BV {drawing} [PT:{extra or '0%'}]: {message}"
+            line_height = math.ceil(len(line) / (NOTE_COLUMN_WIDTH * 0.9))
+            # Chia ghi chú theo dòng hoàn chỉnh để Excel không cắt mất lỗi của bản vẽ.
+            if lines and wrapped_lines + line_height > 20:
+                rows.append((code, batch_drawings, "\n".join(lines), extra, ""))
+                batch_drawings, lines = [], []
+                wrapped_lines = 0
+            batch_drawings.append(drawing)
+            lines.append(line)
+            wrapped_lines += line_height
+        if lines:
+            rows.append((code, batch_drawings, "\n".join(lines), extra, ""))
     return rows
 
 
