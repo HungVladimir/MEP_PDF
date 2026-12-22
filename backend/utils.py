@@ -4,6 +4,17 @@
 import unicodedata
 import re
 
+LABOR_DRAWING_DETAILS_COLUMN = "_MEP_LABOR_DRAWING_DETAILS"
+
+
+def format_labor_drawing(drawing, pdf_qty, vendor_qty):
+    delta = round(pdf_qty - vendor_qty, 2)
+    if not delta:
+        return f"BV {drawing} lệch PT"
+    difference = "thiếu" if delta > 0 else "thừa"
+    return f"BV {drawing} {difference} {abs(delta):g}"
+
+
 def clean_vietnamese_filename(text):
     """
     Xóa dấu tiếng Việt, thay khoảng trắng bằng dấu gạch dưới,

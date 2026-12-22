@@ -3,10 +3,12 @@ Module xây dựng và phân tích chi tiết kết quả đối soát (Task Det
 Trích xuất danh sách lỗi, thống kê từng bản vẽ, ảnh bằng chứng và log xử lý
 tương tự phong cách hệ thống, phục vụ hiển thị trực quan trên OneAI Dialog.
 """
+import json
 import re
 from pathlib import Path
 from typing import BinaryIO
 import pandas as pd
+from utils import LABOR_DRAWING_DETAILS_COLUMN, format_labor_drawing
 
 
 def safe_id(keyid: str) -> str:
@@ -210,7 +212,7 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
             # Xác định các cột Bản vẽ (loại trừ toàn bộ các cột thông tin metadata hệ thống/dự toán)
             def is_metadata_col(col_name: str) -> bool:
                 s = str(col_name).strip().lower()
-                if s.startswith('unnamed:') or not s:
+                if s.startswith('unnamed:') or not s or s == LABOR_DRAWING_DETAILS_COLUMN.lower():
                     return True
                 meta_terms = [
                     'stt', 'no', 'no.', 'số tt',
@@ -252,12 +254,22 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
 
                 additional_notes = []
                 labor_notes = []
+                drawing_detail = row.get(LABOR_DRAWING_DETAILS_COLUMN)
+                if isinstance(drawing_detail, str):
+                    kind, quantities = json.loads(drawing_detail)
+                    summary = " | ".join(note_val.split(" | ", 2)[:2])
+                    for drawing, pdf_qty, vendor_qty in quantities:
+                        segment = format_labor_drawing(drawing, pdf_qty, vendor_qty)
+                        diff = segment.removeprefix(f"BV {drawing} ").capitalize() if pdf_qty != vendor_qty else "Lệch PT"
+                        labor_notes.append((kind, drawing, f"{vendor_qty:g}", f"{pdf_qty:g}",
+                                            diff, note_val, f"{summary} | {segment}"))
                 for line in note_val.splitlines():
                     labor_payment = LABOR_PAYMENT_NOTE.fullmatch(line)
                     if labor_payment:
                         kind, drawing, pdf_qty, vendor_qty, result = labor_payment.groups()
                         diff = result.removeprefix("Nhân công ").capitalize() if result else kind
-                        labor_notes.append((kind, drawing, vendor_qty, pdf_qty, diff, line.replace(" | ", "\n")))
+                        message = line.replace(" | ", "\n")
+                        labor_notes.append((kind, drawing, vendor_qty, pdf_qty, diff, message, message))
                         continue
                     additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(line)
                     if not additional:
@@ -268,13 +280,13 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                     additional_notes.append((kind, drawing or "Chung", ven, line))
                 if labor_notes:
                     total_items += len(labor_notes) - 1
-                    for kind, drawing, vendor_qty, pdf_qty, diff, message in labor_notes:
+                    for kind, drawing, vendor_qty, pdf_qty, diff, message, drawing_message in labor_notes:
                         error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
                         error_items.append({
                             "id": len(error_items) + 1, "type": kind, "dwg": drawing,
                             "code": code_val, "name": name_val, "unit": unit_val,
                             "vendor_qty": vendor_qty, "ai_qty": pdf_qty, "diff": diff,
-                            "cell": f"Row {idx + 2}", "msg": message,
+                            "cell": f"Row {idx + 2}", "msg": message, "drawing_msg": drawing_message,
                         })
                     continue
                 missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
@@ -549,7 +561,7 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
         rows.append({
             "code": error["code"], "name": error["name"], "unit": error["unit"],
             "vendor_qty": error["vendor_qty"], "qty": error["ai_qty"],
-            "ok": False, "why": error["msg"],
+            "ok": False, "why": error.get("drawing_msg", error["msg"]),
         })
 
     for (group_kind, _), (drawing, rows) in drawing_rows.items():

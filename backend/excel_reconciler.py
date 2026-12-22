@@ -1,6 +1,7 @@
 import os
 import re
 import glob
+import json
 import math
 import unicodedata
 from collections import defaultdict
@@ -9,7 +10,7 @@ from openpyxl import load_workbook
 from openpyxl.styles import PatternFill, Alignment, Border, Side, Font
 from openpyxl.utils import get_column_letter
 import config
-from utils import drawing_number_key
+from utils import LABOR_DRAWING_DETAILS_COLUMN, drawing_number_key, format_labor_drawing
 
 
 G_CODE = re.compile(r"G[0-9]{2}-[0-9]{8}")
@@ -774,6 +775,46 @@ def format_labor_amounts(groups, *, include_zero=False):
     )
 
 
+def labor_totals_by_extra(quantities):
+    totals = defaultdict(lambda: defaultdict(float))
+    for (labor, extra, _), amounts in quantities.items():
+        for item, qty in amounts.items():
+            totals[labor, extra][item] += qty
+    return totals
+
+
+def format_labor_summary(totals, labor, extras):
+    parts = []
+    for extra in extras:
+        amounts_by_code = defaultdict(list)
+        for (code, remark), qty in sorted(totals[labor, extra].items()):
+            amounts_by_code[code].append((remark, qty))
+        for code, amounts in amounts_by_code.items():
+            qty = round(sum(qty for _, qty in amounts), 2)
+            remarks = ", ".join(f"{remark}: {round(amount, 2):g}"
+                                for remark, amount in amounts if remark and round(amount, 2))
+            detail = f"{code} [PT:{extra or '0%'}] = {qty:g}"
+            parts.append(f"{detail} ({remarks})" if remarks else detail)
+    return " + ".join(parts)
+
+
+def compact_labor_rows(kind, labor, extra, header, issues):
+    drawings, segments, quantities = [], [], []
+    length = len(header)
+    for drawing, pdf_qty, vendor_qty in issues:
+        segment = format_labor_drawing(drawing, pdf_qty, vendor_qty)
+        if segments and length + len(segment) + 3 > 20 * NOTE_COLUMN_WIDTH * 0.9:
+            yield labor, drawings, " | ".join([header, *segments]), extra, "", (kind, quantities)
+            drawings, segments, quantities = [], [], []
+            length = len(header)
+        drawings.append(drawing)
+        segments.append(segment)
+        quantities.append((drawing, pdf_qty, vendor_qty))
+        length += len(segment) + 3
+    if segments:
+        yield labor, drawings, " | ".join([header, *segments]), extra, "", (kind, quantities)
+
+
 def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
     """Suy khối lượng nhân công từ bản vẽ rồi so với dòng L trong Sheet 3."""
     labor_by_material = defaultdict(set)
@@ -822,6 +863,7 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
                 paid[labor, extra, drawing][labor, remark] += qty
 
     notes = defaultdict(dict)
+    mismatches = defaultdict(list)
     for (material, extra, drawing), qty in missing_boq.items():
         if round(qty, 2):
             notes[material, extra, "Chưa có code M trong BOQ"][drawing] = (
@@ -847,17 +889,11 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
                                  key=lambda item: (item[0], drawing_order[item[1]])):
         pdf_keys = pdf_only[labor, drawing]
         sheet_keys = sheet_only[labor, drawing]
-        pdf_groups = [(key[1], expected[key]) for key in pdf_keys]
-        sheet_groups = [(key[1], paid[key]) for key in sheet_keys]
-        m_qty = round(sum(sum(amounts.values()) for _, amounts in pdf_groups), 2)
-        l_qty = round(sum(sum(amounts.values()) for _, amounts in sheet_groups), 2)
-        delta = round(m_qty - l_qty, 2)
-        result = ""
-        if delta:
-            result = f"Nhân công {'thiếu' if delta > 0 else 'thừa'} {abs(delta):g}"
-        notes[labor, "", "Lệch phụ trội M–L"][drawing] = format_labor_note(
-            m_qty, l_qty, format_labor_amounts(pdf_groups), format_labor_amounts(sheet_groups), result
-        )
+        pdf_extras = tuple(key[1] for key in pdf_keys)
+        sheet_extras = tuple(key[1] for key in sheet_keys)
+        m_qty = round(sum(sum(expected[key].values()) for key in pdf_keys), 2)
+        l_qty = round(sum(sum(paid[key].values()) for key in sheet_keys), 2)
+        mismatches[labor, pdf_extras, sheet_extras, "Lệch phụ trội M–L"].append((drawing, m_qty, l_qty))
         keys.difference_update(pdf_keys, sheet_keys)
 
     for key in sorted(keys, key=sort_key):
@@ -887,7 +923,8 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
                 kind = "Thiếu khối lượng code L"
                 labor_detail = format_labor_amounts([(extra, actual)], include_zero=True)
             else:
-                kind = "Lệch KL vật tư–nhân công"
+                mismatches[labor, (extra,), (extra,), "Lệch khối lượng M–L"].append((drawing, m_qty, l_qty))
+                continue
             delta = round(m_qty - l_qty, 2)
             result = f"Nhân công {'thiếu' if delta > 0 else 'thừa'} {abs(delta):g}"
         notes[labor, extra, kind][drawing] = format_labor_note(
@@ -899,19 +936,27 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
         batch_drawings, lines = [], []
         wrapped_lines = 0
         for drawing, message in sorted(issues.items(), key=lambda item: drawing_order[item[0]]):
-            group = "" if kind == "Lệch phụ trội M–L" else f" [PT:{extra or '0%'}]"
-            line = f"{kind} BV {drawing}{group}: {message}"
+            line = f"{kind} BV {drawing} [PT:{extra or '0%'}]: {message}"
             line_height = math.ceil(len(line) / (NOTE_COLUMN_WIDTH * 0.9))
             # Chia ghi chú theo dòng hoàn chỉnh để Excel không cắt mất lỗi của bản vẽ.
             if lines and wrapped_lines + line_height > 20:
-                rows.append((code, batch_drawings, "\n".join(lines), extra, ""))
+                rows.append((code, batch_drawings, "\n".join(lines), extra, "", None))
                 batch_drawings, lines = [], []
                 wrapped_lines = 0
             batch_drawings.append(drawing)
             lines.append(line)
             wrapped_lines += line_height
         if lines:
-            rows.append((code, batch_drawings, "\n".join(lines), extra, ""))
+            rows.append((code, batch_drawings, "\n".join(lines), extra, "", None))
+    if mismatches:
+        pdf_totals = labor_totals_by_extra(expected)
+        sheet_totals = labor_totals_by_extra(paid)
+        for (labor, pdf_extras, sheet_extras, kind), issues in mismatches.items():
+            pdf_summary = format_labor_summary(pdf_totals, labor, pdf_extras)
+            sheet_summary = format_labor_summary(sheet_totals, labor, sheet_extras)
+            header = f"{kind} — PDF {pdf_summary} | Sheet 3 {sheet_summary}"
+            extra = pdf_extras[0] if pdf_extras == sheet_extras else ""
+            rows.extend(compact_labor_rows(kind, labor, extra, header, issues))
     return rows
 
 
@@ -952,12 +997,12 @@ def additional_payment_rows(df_ai, df_vendor, drawing_columns):
             drawing, amount = quantities[0]
             rows.append((code, [drawing],
                          f"{label} BV {drawing}: {subject} có trong Sheet 3, không có trên bản vẽ "
-                         f"(AI:0 | Ven:{amount:g})", extra, remark))
+                         f"(AI:0 | Ven:{amount:g})", extra, remark, None))
         elif quantities:
             amounts = [f"BV {drawing} = {amount:g}" for drawing, amount in quantities]
             lines = [" | ".join(amounts[i:i + 2]) for i in range(0, len(amounts), 2)]
             note = f"{label} (không có trên PDF):\n" + "\n".join(lines)
-            rows.append((code, [drawing for drawing, _ in quantities], note, extra, remark))
+            rows.append((code, [drawing for drawing, _ in quantities], note, extra, remark, None))
 
     rows.extend(material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings))
     return rows
@@ -1100,10 +1145,13 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
             df_ai, drawing_columns, dict_gatepass)
 
     extra_rows = []
-    for code, affected_drawings, note, extra, remark in additional_payment_rows(df_ai, df_vendor, drawing_columns):
+    labor_details = {}
+    for code, affected_drawings, note, extra, remark, detail in additional_payment_rows(df_ai, df_vendor, drawing_columns):
         row_num = len(df_ai) + len(extra_rows) + 2
         extra_rows.append({"No (STT)": row_num - 1, "SDAC Code": code, "Khối lượng tổng": "-",
                            "Phụ trội": extra, "Remark": remark, "Note": note})
+        if detail:
+            labor_details[row_num] = detail
         affected_columns = [df_ai.columns.get_loc(drawing) + 1 for drawing in affected_drawings
                             if drawing in drawing_columns]
         if affected_columns:
@@ -1199,6 +1247,13 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
     add_report_costs(ws1, thin_border)
     # Tự động căn chỉnh độ rộng cột và chiều cao hàng (Auto-fit chuẩn layout excel2)
     auto_fit_columns_and_rows(ws1)
+    if labor_details:
+        detail_col = ws1.max_column + 1
+        ws1.cell(1, detail_col, LABOR_DRAWING_DETAILS_COLUMN)
+        ws1.column_dimensions[get_column_letter(detail_col)].hidden = True
+        for row_num, detail in labor_details.items():
+            # Dòng tổng chi phí đã được chèn ở trên các dòng dữ liệu.
+            ws1.cell(row_num + 1, detail_col, json.dumps(detail, ensure_ascii=False))
 
     # --- TRANG TRÍ SHEET 2: ĐỐI SOÁT BBGN ---
     if "2. Đối Soát BBGN" in wb.sheetnames and df_gp_report is not None:
