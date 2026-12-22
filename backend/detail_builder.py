@@ -28,6 +28,12 @@ MISMATCH_ML_NOTE = re.compile(
     r"Lệch M–L \(([^()]+)\):\n(.+)", re.DOTALL
 )
 NOTE_QUANTITY = r"([+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?)(?![\w.])"
+LABOR_PAYMENT_NOTE = re.compile(
+    r"^(Lệch phụ trội M–L|Lệch KL vật tư–nhân công|Thiếu item nhân công|Thiếu khối lượng code [ML])"
+    r" BV ([^:\n]+?)(?: \[PT:[^\]\n]*\])?: PDF "
+    + NOTE_QUANTITY + r" \([^|\n]*\) \| Sheet 3 "
+    + NOTE_QUANTITY + r" \([^|\n]*\)(?: \| ([^|\n]+))?$"
+)
 DETAIL_GROUPING_VERSION = 2
 
 
@@ -245,7 +251,14 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                     unit_val = ""
 
                 additional_notes = []
+                labor_notes = []
                 for line in note_val.splitlines():
+                    labor_payment = LABOR_PAYMENT_NOTE.fullmatch(line)
+                    if labor_payment:
+                        kind, drawing, pdf_qty, vendor_qty, result = labor_payment.groups()
+                        diff = result.removeprefix("Nhân công ").capitalize() if result else kind
+                        labor_notes.append((kind, drawing, vendor_qty, pdf_qty, diff, line.replace(" | ", "\n")))
+                        continue
                     additional = ADDITIONAL_PAYMENT_NOTE.fullmatch(line)
                     if not additional:
                         continue
@@ -253,6 +266,17 @@ def parse_excel_report_to_detail(excel_path: Path | BinaryIO, keyid: str, sessio
                     if kind == "Lệch khối lượng vật tư–nhân công":
                         kind = "Lệch KL vật tư–nhân công"
                     additional_notes.append((kind, drawing or "Chung", ven, line))
+                if labor_notes:
+                    total_items += len(labor_notes) - 1
+                    for kind, drawing, vendor_qty, pdf_qty, diff, message in labor_notes:
+                        error_type_counts[kind] = error_type_counts.get(kind, 0) + 1
+                        error_items.append({
+                            "id": len(error_items) + 1, "type": kind, "dwg": drawing,
+                            "code": code_val, "name": name_val, "unit": unit_val,
+                            "vendor_qty": vendor_qty, "ai_qty": pdf_qty, "diff": diff,
+                            "cell": f"Row {idx + 2}", "msg": message,
+                        })
+                    continue
                 missing_labor = MISSING_LABOR_NOTE.fullmatch(note_val)
                 if missing_labor:
                     wording, material, breakdown = missing_labor.groups()

@@ -948,6 +948,8 @@
 :deep(.detail-tabs .detail-note-cell .cell) {
   white-space: pre-line;
   overflow-wrap: anywhere;
+  word-break: normal;
+  line-height: 1.5;
 }
 
 :deep(.detail-tabs .el-tabs__item) {

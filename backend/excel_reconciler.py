@@ -13,7 +13,7 @@ from utils import drawing_number_key
 
 
 G_CODE = re.compile(r"G[0-9]{2}-[0-9]{8}")
-NOTE_COLUMN_WIDTH = 35
+NOTE_COLUMN_WIDTH = 58
 
 
 def get_unique_path(base_path):
@@ -671,7 +671,10 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
                 preset_w = column_width_presets[key]
                 break
 
-        if preset_w is not None:
+        if header_val == "note":
+            longest = max((len(line) for cell in col for line in str(cell.value or "").splitlines()), default=0)
+            ws.column_dimensions[col_letter].width = min(80, max(NOTE_COLUMN_WIDTH, longest + 3))
+        elif preset_w is not None:
             ws.column_dimensions[col_letter].width = preset_w
         else:
             # Tự động tính độ dài lớn nhất trong cột
@@ -685,6 +688,7 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
             ws.column_dimensions[col_letter].width = max(max_len + 3, 9)
 
     # 4. Đặt chiều cao cho từng hàng dữ liệu (Data rows)
+    note_idx = next((cell.column for cell in ws[1] if str(cell.value).strip().lower() == "note"), None)
     for row_idx in range(2, ws.max_row + 1):
         max_lines = 1
         for col_idx in range(1, ws.max_column + 1):
@@ -694,7 +698,7 @@ def auto_fit_columns_and_rows(ws, default_row_height=24, header_row_height=28):
             col_letter = get_column_letter(col_idx)
             w = ws.column_dimensions[col_letter].width or 10
             val = str(cell.value or '')
-            if '\n' in val:
+            if '\n' in val or col_idx == note_idx:
                 lines = sum(
                     max(1, math.ceil(len(part) / max(1, w * 0.9)))
                     for part in val.split('\n')
@@ -756,6 +760,20 @@ def payment_quantity(value):
     return qty if math.isfinite(qty) else None
 
 
+def format_labor_note(material_qty, labor_qty, material_detail, labor_detail, result=""):
+    note = f"PDF {material_qty:g} ({material_detail}) | Sheet 3 {labor_qty:g} ({labor_detail})"
+    return f"{note} | {result}" if result else note
+
+
+def format_labor_amounts(groups, *, include_zero=False):
+    return " + ".join(
+        f"{code} [PT:{extra or '0%'}, RM:{remark or 'Trống'}] = {qty:g}"
+        for extra, amounts in groups
+        for (code, remark), qty in sorted(amounts.items())
+        if include_zero or round(qty, 2)
+    )
+
+
 def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
     """Suy khối lượng nhân công từ bản vẽ rồi so với dòng L trong Sheet 3."""
     labor_by_material = defaultdict(set)
@@ -779,27 +797,29 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
         if not labor and code not in materials_by_labor and not missing_material:
             continue
         extra = norm_extra(row.get("Phụ trội", ""))
+        remark = norm_remark(row.get("Remark", ""))
         for drawing in drawing_columns:
             qty = payment_quantity(row[drawing])
             if not qty:
                 continue
             if labor:
-                expected[labor, extra, drawing][code] += qty
+                expected[labor, extra, drawing][code, remark] += qty
             elif missing_material:
                 missing_boq[code, extra, drawing] += qty
             else:
                 pdf_labors[code, extra, drawing] += qty
 
-    paid = defaultdict(float)
+    paid = defaultdict(lambda: defaultdict(float))
     for _, row in df_vendor.iterrows():
         labor = str(row[config.VENDOR_COL_CODE]).strip().upper()
         if labor not in materials_by_labor:
             continue
         extra = norm_extra(row.get("VENDOR_EXTRA", ""))
+        remark = norm_remark(row.get("VENDOR_REMARK", ""))
         for drawing in vendor_drawings:
             qty = payment_quantity(row[drawing])
             if qty is not None:
-                paid[labor, extra, drawing] += qty
+                paid[labor, extra, drawing][labor, remark] += qty
 
     notes = defaultdict(dict)
     for (material, extra, drawing), qty in missing_boq.items():
@@ -811,43 +831,76 @@ def material_labor_rows(df_ai, df_vendor, drawing_columns, vendor_drawings):
     drawings = dict.fromkeys([*drawing_columns, *vendor_drawings])
     drawing_order = {drawing: index for index, drawing in enumerate(drawings)}
     keys = expected.keys() | paid.keys() | pdf_labors.keys()
-    for key in sorted(keys, key=lambda key: (key[0], key[1], drawing_order[key[2]])):
+    def sort_key(key):
         labor, extra, drawing = key
-        source = {code: qty for code, qty in expected.get(key, {}).items() if qty}
+        return labor, drawing_order[drawing], extra
+
+    pdf_only, sheet_only = defaultdict(list), defaultdict(list)
+    for key in sorted(expected.keys() - paid.keys(), key=sort_key):
+        if round(sum(expected[key].values()), 2):
+            pdf_only[key[0], key[2]].append(key)
+    for key in sorted(paid.keys() - expected.keys(), key=sort_key):
+        if round(sum(paid[key].values()), 2):
+            sheet_only[key[0], key[2]].append(key)
+
+    for labor, drawing in sorted(pdf_only.keys() & sheet_only.keys(),
+                                 key=lambda item: (item[0], drawing_order[item[1]])):
+        pdf_keys = pdf_only[labor, drawing]
+        sheet_keys = sheet_only[labor, drawing]
+        pdf_groups = [(key[1], expected[key]) for key in pdf_keys]
+        sheet_groups = [(key[1], paid[key]) for key in sheet_keys]
+        m_qty = round(sum(sum(amounts.values()) for _, amounts in pdf_groups), 2)
+        l_qty = round(sum(sum(amounts.values()) for _, amounts in sheet_groups), 2)
+        delta = round(m_qty - l_qty, 2)
+        result = ""
+        if delta:
+            result = f"Nhân công {'thiếu' if delta > 0 else 'thừa'} {abs(delta):g}"
+        notes[labor, "", "Lệch phụ trội M–L"][drawing] = format_labor_note(
+            m_qty, l_qty, format_labor_amounts(pdf_groups), format_labor_amounts(sheet_groups), result
+        )
+        keys.difference_update(pdf_keys, sheet_keys)
+
+    for key in sorted(keys, key=sort_key):
+        labor, extra, drawing = key
+        source = expected.get(key, {})
+        actual = paid.get(key, {})
         m_qty = round(sum(source.values()), 2)
-        l_qty = round(paid.get(key, 0.0), 2)
+        l_qty = round(sum(actual.values()), 2)
         pdf_l_qty = round(pdf_labors.get(key, 0.0), 2)
         if m_qty == l_qty and (source or not pdf_l_qty):
             continue
 
+        material_detail = format_labor_amounts([(extra, source)])
+        labor_detail = format_labor_amounts([(extra, actual)])
         if not source:
-            origin = "Sheet 3" if l_qty else "PDF"
-            qty = l_qty or pdf_l_qty
             kind = "Thiếu khối lượng code M"
             materials = ", ".join(materials_by_labor[labor])
-            message = f"{labor} trong {origin} = {qty:g} | PDF thiếu khối lượng của {materials} theo BOQ"
+            material_detail = f"Thiếu {materials} [PT:{extra or '0%'}] theo BOQ"
+            if not l_qty:
+                material_detail += f", PDF có {labor} = {pdf_l_qty:g}"
+            result = f"Thiếu vật tư tương ứng với {labor}"
         else:
-            material_detail = " | ".join(f"{code} = {qty:g}" for code, qty in sorted(source.items()))
             if key not in paid:
                 kind = "Thiếu item nhân công"
-                message = f"{labor} chưa có khối lượng trong Sheet 3 | Cần {m_qty:g} từ PDF · {material_detail}"
+                labor_detail = f"{labor} chưa kê khối lượng"
             elif not l_qty:
                 kind = "Thiếu khối lượng code L"
-                message = f"{labor} trong Sheet 3 = 0 | Cần {m_qty:g} từ PDF · {material_detail}"
+                labor_detail = format_labor_amounts([(extra, actual)], include_zero=True)
             else:
                 kind = "Lệch KL vật tư–nhân công"
-                material_label = next(iter(source)) if len(source) == 1 else "PDF"
-                message = f"Vật tư {material_label} = {m_qty:g} | Nhân công {labor} = {l_qty:g} trong Sheet 3"
-                if len(source) > 1:
-                    message += f" | {material_detail}"
-        notes[labor, extra, kind][drawing] = f"{message} (Ven:{l_qty:g})"
+            delta = round(m_qty - l_qty, 2)
+            result = f"Nhân công {'thiếu' if delta > 0 else 'thừa'} {abs(delta):g}"
+        notes[labor, extra, kind][drawing] = format_labor_note(
+            m_qty, l_qty, material_detail, labor_detail or f"{labor} chưa kê khối lượng", result
+        )
 
     rows = []
     for (code, extra, kind), issues in notes.items():
         batch_drawings, lines = [], []
         wrapped_lines = 0
         for drawing, message in sorted(issues.items(), key=lambda item: drawing_order[item[0]]):
-            line = f"{kind} BV {drawing} [PT:{extra or '0%'}]: {message}"
+            group = "" if kind == "Lệch phụ trội M–L" else f" [PT:{extra or '0%'}]"
+            line = f"{kind} BV {drawing}{group}: {message}"
             line_height = math.ceil(len(line) / (NOTE_COLUMN_WIDTH * 0.9))
             # Chia ghi chú theo dòng hoàn chỉnh để Excel không cắt mất lỗi của bản vẽ.
             if lines and wrapped_lines + line_height > 20:
