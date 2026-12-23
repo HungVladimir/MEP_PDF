@@ -47,7 +47,7 @@ def numeric_drawing_number(value):
 def drawing_number_key(value):
     """Dùng cùng một mã để ghép số bản vẽ trên PDF và tiêu đề Excel."""
     text = unicodedata.normalize("NFC", str(value)).strip().upper()
-    text = re.sub(r"^(?:BẢN\s*VẼ|DRAWING\s*NO\.?|BV)\s*[:.\-]?\s*", "", text)
+    text = re.sub(r"^(?:BẢN\s*VẼ|DRAWING(?:\s*NO\.?)?|DRAW|BV)\s*[:.\-]?\s*", "", text)
     if text.endswith(".0") and text[:-2].isdigit():
         text = text[:-2]
     dw_number = re.fullmatch(r"DW\s*([0-9]+)", text)

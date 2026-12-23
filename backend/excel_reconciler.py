@@ -227,50 +227,77 @@ def get_actual_sheet_name(excel_path, target_sheet_name):
 # ==========================================
 
 
+DRAWING_TITLE_RE = re.compile(r"(?:bảnvẽ|bv|drawingno)[.:\-]?\w|(?:drawing|draw)[.:\-]?[0-9]+\w*$|dw[0-9]+$")
+DRAWING_HEADINGS = {"bảnvẽ", "sốbảnvẽ", "bv", "draw", "drawing", "drawings", "drawingno", "drawingno.",
+                    "khốilượngtheobảnvẽ"}
+NON_DRAWING_HEADINGS = (
+    "stt", "no", "no.", "sốtt", "description", "tênhànghóa", "tênvậttư", "têntiếngviệt",
+    "specification", "quycách", "thôngsố", "unit", "đơnvị", "đvt", "local", "import", "inport",
+    "phânloạicôngviệc", "sốlượng", "khốilượng", "khốilượngtổng", "tổngkhốilượng", "total",
+    "materialcost", "laborcost", "đơngiá", "giávậttư", "giánhâncông", "ghichú",
+)
+
+
+def _header_label(value):
+    return "" if pd.isna(value) else "".join(unicodedata.normalize("NFC", str(value)).casefold().split())
+
+
+def _is_whole_header_token(raw, key, accepted_keys):
+    if key in accepted_keys:
+        return True
+    if isinstance(raw, bool):
+        return False
+    if isinstance(raw, float):
+        return math.isfinite(raw) and raw.is_integer() and key.isdigit()
+    return bool(key and key.isdigit() and "." not in str(raw))
+
+
+def _is_metadata_heading(text, extra_label, remark_label):
+    if not text or text in DRAWING_HEADINGS or any(kw in text for kw in ("bảnvẽ", "drawing", "draw")):
+        return False
+    if extra_label in text or remark_label in text:
+        return True
+    return any(term == text or text.startswith(term) for term in NON_DRAWING_HEADINGS)
+
+
+def _validated_drawing_span(cols, next_labels, next_raw, accepted_keys):
+    """Chỉ nhận vùng cột con làm tiêu đề bản vẽ khi không lẫn số thập phân hay mã trùng kiểu dữ liệu."""
+    cells = [
+        (col, next_labels[col], next_raw[col])
+        for col in cols if col < len(next_labels) and next_labels[col]
+    ]
+    if not cells:
+        return ()
+    keys = [drawing_number_key(raw) for _, _, raw in cells]
+    if len(set(keys)) != len(keys):
+        return ()
+    all_valid = all(
+        DRAWING_TITLE_RE.match(lbl)
+        or (key and (key in accepted_keys or key.isdigit()) and _is_whole_header_token(raw, key, accepted_keys))
+        for (_, lbl, raw), key in zip(cells, keys)
+    )
+    has_known = any(DRAWING_TITLE_RE.match(lbl) or key in accepted_keys for (_, lbl, _), key in zip(cells, keys))
+    return tuple(cols) if (all_valid and has_known) else ()
+
+
+def _allows_explicit_drawing_subcol(col, code_col, above, in_horizontal_group, top_has_drawings, extra_label, remark_label):
+    return col > code_col and (
+        in_horizontal_group or not above
+        or (not _is_metadata_heading(above, extra_label, remark_label)
+            and not (above in DRAWING_HEADINGS and top_has_drawings))
+    )
+
+
 def vendor_header_layout(header, merges, drawing_names, code_col_name):
     """Chọn cột bản vẽ trong vùng tiêu đề Sheet 3 và kiểm tra mã trùng."""
-    def label(value):
-        return "" if pd.isna(value) else "".join(unicodedata.normalize("NFC", str(value)).casefold().split())
-
-    labels = [[label(value) for value in row] for row in header]
-    code_label = label(code_col_name)
+    labels = [[_header_label(value) for value in row] for row in header]
+    code_label = _header_label(code_col_name)
     code_candidates = [(row, col) for row, cells in enumerate(labels)
                        for col, value in enumerate(cells) if code_label in value]
     if not code_candidates:
         raise ValueError(f"Không tìm thấy cột '{code_col_name}' trong 20 dòng đầu của file Vendor.")
     code_row, code_col = next(((row, col) for row, col in code_candidates if labels[row][col] == code_label),
                               code_candidates[0])
-
-    drawing_title = re.compile(r"(?:bảnvẽ|bv|drawingno)[.:\-]?\w|dw[0-9]+$")
-    drawing_headings = {"bảnvẽ", "sốbảnvẽ", "bv", "drawing", "drawings", "drawingno", "drawingno.",
-                        "khốilượngtheobảnvẽ"}
-    extra_label = label(config.VENDOR_COL_EXTRA)
-    remark_label = label(config.VENDOR_COL_REMARK)
-    upper_labels = labels[code_row].copy()
-    merged_header = False
-    previous_columns = set()
-    for (first_row, first_col), (last_row, last_col) in merges:
-        if first_row == code_row - 1 and last_row >= code_row and first_col < len(upper_labels):
-            previous_columns.add(first_col)
-        if first_row != code_row or first_col >= len(upper_labels):
-            continue
-        heading = upper_labels[first_col]
-        for col in range(first_col + 1, min(last_col + 1, len(upper_labels))):
-            upper_labels[col] = heading
-        if last_row > code_row and (first_col == code_col or heading in drawing_headings or
-                                   extra_label in heading or remark_label in heading or drawing_title.match(heading)):
-            merged_header = True
-
-    header_end = code_row
-    if code_row + 1 < len(labels) and not labels[code_row + 1][code_col]:
-        next_labels = labels[code_row + 1]
-        split_header = any(
-            value and (not above or above in drawing_headings) and
-            (drawing_title.match(value) or extra_label in value or remark_label in value)
-            for value, above in zip(next_labels, upper_labels)
-        )
-        if merged_header or split_header or any(heading in drawing_headings for heading in upper_labels):
-            header_end += 1
 
     pdf_drawings = {}
     ocr_alternatives = {}
@@ -281,31 +308,202 @@ def vendor_header_layout(header, merges, drawing_names, code_col_name):
         pdf_drawings[key] = name
         if re.fullmatch(r"DW[0-9O]+", key) and "O" in key and any(char.isdigit() for char in key):
             ocr_alternatives[key] = drawing_number_key(key.replace("O", "0"))
+    accepted_keys = set(pdf_drawings) | set(ocr_alternatives.values())
 
-    candidate_cells = [(code_row, col) for col in range(len(upper_labels)) if col != code_col]
-    candidate_cells += [(code_row - 1, col) for col in sorted(previous_columns) if col != code_col]
+    extra_label = _header_label(config.VENDOR_COL_EXTRA)
+    remark_label = _header_label(config.VENDOR_COL_REMARK)
+    upper_labels = labels[code_row].copy()
+    merged_header = False
+    code_merged_down = False
+    horizontal_groups = {}
+    previous_columns = set()
+    prev_banner_cols = set()
+    for (first_row, first_col), (last_row, last_col) in merges:
+        if first_row == code_row - 1:
+            if last_row >= code_row and first_col < len(upper_labels):
+                previous_columns.add(first_col)
+                if first_col == code_col and last_row > code_row:
+                    code_merged_down = True
+                    merged_header = True
+            elif first_col <= code_col < last_col and last_row == code_row - 1:
+                prev_banner_cols.update(range(first_col, last_col + 1))
+        if first_row != code_row or first_col >= len(upper_labels):
+            continue
+        heading = upper_labels[first_col]
+        if last_col > first_col and first_col > code_col:
+            group_span = (first_col, min(last_col, len(upper_labels) - 1), heading)
+            for col in range(group_span[0], group_span[1] + 1):
+                horizontal_groups[col] = group_span
+        for col in range(first_col + 1, min(last_col + 1, len(upper_labels))):
+            upper_labels[col] = heading
+        if last_row > code_row and (first_col == code_col or heading in DRAWING_HEADINGS or
+                                   extra_label in heading or remark_label in heading or DRAWING_TITLE_RE.match(heading)):
+            if first_col == code_col:
+                code_merged_down = True
+            merged_header = True
+
+    top_candidates = [(code_row, col) for col in range(len(upper_labels)) if col != code_col]
+    top_candidates += [(code_row - 1, col) for col in sorted(previous_columns) if col != code_col]
+    top_has_drawings = any(
+        col < len(labels[row]) and labels[row][col]
+        and extra_label not in labels[row][col] and remark_label not in labels[row][col]
+        and labels[row][col] not in DRAWING_HEADINGS
+        and (DRAWING_TITLE_RE.match(labels[row][col])
+             or (col > code_col and drawing_number_key(header[row][col]) in accepted_keys))
+        for row, col in top_candidates
+    )
+
+    drawing_group_cols = set()
+    metadata_row_next_empty = False
+    header_end = code_row
+    if code_row + 1 < len(labels) and (code_col >= len(labels[code_row + 1]) or not labels[code_row + 1][code_col]):
+        next_labels = labels[code_row + 1]
+        next_raw = header[code_row + 1]
+        metadata_cols = [
+            col for col, heading in enumerate(upper_labels)
+            if col != code_col and col not in horizontal_groups and _is_metadata_heading(heading, extra_label, remark_label)
+        ]
+        metadata_row_next_empty = all(col >= len(next_labels) or not next_labels[col] for col in metadata_cols)
+        max_metadata_col = max(metadata_cols, default=code_col)
+
+        if not top_has_drawings:
+            for g_start, g_end, g_heading in set(horizontal_groups.values()):
+                if extra_label in g_heading or remark_label in g_heading:
+                    continue
+                span_cols = list(range(g_start, min(g_end + 1, len(next_labels))))
+                if _is_metadata_heading(g_heading, extra_label, remark_label) and not any(
+                    col < len(next_labels) and DRAWING_TITLE_RE.match(next_labels[col]) for col in span_cols
+                ):
+                    continue
+                drawing_group_cols.update(_validated_drawing_span(span_cols, next_labels, next_raw, accepted_keys))
+
+            if metadata_row_next_empty:
+                start_col = max(code_col, max_metadata_col) + 1
+                trailing_cols = [col for col in range(start_col, len(next_labels))
+                                 if col not in horizontal_groups and next_labels[col]]
+                if trailing_cols:
+                    drawing_group_cols.update(_validated_drawing_span(trailing_cols, next_labels, next_raw, accepted_keys))
+
+        split_header = any(
+            col < len(next_labels) and next_labels[col] and col != code_col and (
+                (DRAWING_TITLE_RE.match(next_labels[col]) and _allows_explicit_drawing_subcol(
+                    col, code_col, above, col in horizontal_groups, top_has_drawings, extra_label, remark_label))
+                or ((not above or above in DRAWING_HEADINGS or col in horizontal_groups
+                     or not _is_metadata_heading(above, extra_label, remark_label)) and (
+                    extra_label in next_labels[col] or remark_label in next_labels[col]
+                ))
+            )
+            for col, above in enumerate(upper_labels)
+        )
+        if merged_header or split_header or drawing_group_cols:
+            header_end += 1
+
+    has_subrow_drawings = bool(drawing_group_cols) or (
+        header_end > code_row and any(
+            col > code_col and col < len(labels[header_end]) and labels[header_end][col]
+            and DRAWING_TITLE_RE.match(labels[header_end][col])
+            and _allows_explicit_drawing_subcol(
+                col, code_col, upper_labels[col], col in horizontal_groups,
+                top_has_drawings, extra_label, remark_label
+            )
+            for col in range(len(upper_labels))
+        )
+    )
+
+    candidate_cells = list(top_candidates)
+    prev_drawing_cols = set()
+    if code_row > 0 and not top_has_drawings and not has_subrow_drawings:
+        prev_row = code_row - 1
+        prev_labels = labels[prev_row]
+        prev_raw = header[prev_row]
+        last_text_col = code_col
+        for col in range(code_col + 1, len(prev_labels)):
+            lbl = prev_labels[col]
+            key = drawing_number_key(prev_raw[col]) if lbl else ""
+            if col in prev_banner_cols or (lbl and (
+                extra_label in lbl or remark_label in lbl or lbl in DRAWING_HEADINGS
+                or not (key and (key in accepted_keys or key.isdigit()) and _is_whole_header_token(prev_raw[col], key, accepted_keys))
+            )):
+                last_text_col = col
+        prev_bare_cols = [
+            col for col in range(last_text_col + 1, len(prev_labels))
+            if col not in previous_columns and col not in prev_banner_cols
+            and (col >= len(upper_labels) or not upper_labels[col])
+            and prev_labels[col] and not DRAWING_TITLE_RE.match(prev_labels[col])
+        ]
+        if len(prev_bare_cols) >= 2 or (len(prev_bare_cols) == 1 and len(accepted_keys) <= 1):
+            prev_drawing_cols.update(_validated_drawing_span(prev_bare_cols, prev_labels, prev_raw, accepted_keys))
+
+        for col in range(len(prev_labels)):
+            if col == code_col or col in previous_columns or col in prev_banner_cols or not prev_labels[col]:
+                continue
+            below = upper_labels[col] if col < len(upper_labels) else ""
+            if extra_label in prev_labels[col] or remark_label in prev_labels[col]:
+                if not below:
+                    candidate_cells.append((prev_row, col))
+            elif col > code_col and (
+                (DRAWING_TITLE_RE.match(prev_labels[col]) and not _is_metadata_heading(below, extra_label, remark_label))
+                or col in prev_drawing_cols
+            ):
+                candidate_cells.append((prev_row, col))
+
     if header_end > code_row:
-        candidate_cells += [(header_end, col) for col, above in enumerate(upper_labels)
-                            if col != code_col and (not above or above in drawing_headings)]
+        next_labels = labels[header_end]
+        candidate_cells += [
+            (header_end, col) for col, above in enumerate(upper_labels)
+            if col != code_col and col < len(next_labels) and (
+                col in drawing_group_cols or col in horizontal_groups
+                or not above or above in DRAWING_HEADINGS
+                or (col > code_col and not _is_metadata_heading(above, extra_label, remark_label))
+            )
+        ]
 
     columns = {code_col: config.VENDOR_COL_CODE}
     drawing_columns = {}
-    accepted_keys = set(pdf_drawings) | set(ocr_alternatives.values())
     for row, col in candidate_cells:
+        if col >= len(labels[row]):
+            continue
         value = labels[row][col]
         if not value or col in columns or col in drawing_columns.values():
             continue
-        if extra_label in value:
+        allow_split_meta = (
+            row <= code_row or not upper_labels[col] or upper_labels[col] in DRAWING_HEADINGS
+            or col in horizontal_groups or not _is_metadata_heading(upper_labels[col], extra_label, remark_label)
+        )
+        if extra_label in value and allow_split_meta:
             if 'VENDOR_EXTRA' not in columns.values():
                 columns[col] = 'VENDOR_EXTRA'
-        elif remark_label in value:
+        elif remark_label in value and allow_split_meta:
             if 'VENDOR_REMARK' not in columns.values():
                 columns[col] = 'VENDOR_REMARK'
         else:
-            key = drawing_number_key(header[row][col])
-            in_drawing_group = row > code_row and upper_labels[col] in drawing_headings
-            is_named_drawing = drawing_title.match(value) or (in_drawing_group and key.isdigit())
-            if value in drawing_headings or not key or (key not in accepted_keys and not is_named_drawing):
+            raw = header[row][col]
+            key = drawing_number_key(raw)
+            if value in DRAWING_HEADINGS or not key:
+                continue
+            if row < code_row:
+                allowed = bool(DRAWING_TITLE_RE.match(value)) or (
+                    col > code_col and ((col in previous_columns and key in accepted_keys) or col in prev_drawing_cols)
+                )
+            elif row == code_row:
+                allowed = bool(DRAWING_TITLE_RE.match(value)) or (col > code_col and key in accepted_keys)
+            elif DRAWING_TITLE_RE.match(value):
+                allowed = _allows_explicit_drawing_subcol(
+                    col, code_col, upper_labels[col], col in horizontal_groups,
+                    top_has_drawings, extra_label, remark_label
+                )
+            else:
+                in_group = (
+                    col in drawing_group_cols
+                    or (upper_labels[col] in DRAWING_HEADINGS and col not in horizontal_groups and metadata_row_next_empty)
+                    or (not upper_labels[col] and code_merged_down and metadata_row_next_empty)
+                )
+                allowed = (
+                    not top_has_drawings and col > code_col and in_group
+                    and _is_whole_header_token(raw, key, accepted_keys)
+                    and (key in accepted_keys or (col in drawing_group_cols and key.isdigit()))
+                )
+            if not allowed:
                 continue
             previous_col = drawing_columns.get(key)
             if previous_col is not None and previous_col != col:
@@ -326,6 +524,46 @@ def vendor_header_layout(header, merges, drawing_names, code_col_name):
     return columns, list(matched_drawings.values()), header_end
 
 
+def _format_drawing_tag(name):
+    text = str(name).strip()
+    return f"BV{text}" if text.isdigit() else text
+
+
+def _format_drawing_list(names, limit=15):
+    items = [_format_drawing_tag(name) for name in names]
+    if len(items) > limit:
+        return ", ".join(items[:limit]) + f", ... (+{len(items) - limit})"
+    return ", ".join(items)
+
+
+def validate_vendor_drawings(drawing_names, vendor_drawings, sheet_name=""):
+    """So danh sách số bản vẽ PDF và Excel trước khi đối soát."""
+    pdf_list = list(dict.fromkeys(drawing_names or ()))
+    if not pdf_list:
+        return
+    location = f" trong sheet '{sheet_name}'" if sheet_name else ""
+    if not vendor_drawings:
+        raise ValueError(f"Không tìm thấy cột bản vẽ nào{location} của file Vendor.")
+
+    vendor_set = set(vendor_drawings)
+    matched = [name for name in pdf_list if name in vendor_set]
+    if not matched:
+        raise ValueError(
+            f"Không có số bản vẽ nào khớp PDF{location} "
+            f"(PDF: {_format_drawing_list(pdf_list)} | Excel: {_format_drawing_list(vendor_drawings)})."
+        )
+
+    missing = [name for name in pdf_list if name not in vendor_set]
+    if missing:
+        pdf_set = set(pdf_list)
+        extra = [name for name in vendor_drawings if name not in pdf_set]
+        info_parts = [f"sheet '{sheet_name}'"] if sheet_name else []
+        if extra:
+            info_parts.append(f"Excel có cột không khớp PDF: {_format_drawing_list(extra)}")
+        detail = f" ({'; '.join(info_parts)})" if info_parts else ""
+        raise ValueError(f"Excel thiếu {_format_drawing_list(missing, limit=20)}{detail}.")
+
+
 def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_name):
     """Tìm vị trí cột và đọc khối lượng Sheet 3."""
     with pd.ExcelFile(excel_path, engine="calamine") as workbook:
@@ -335,6 +573,7 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
         header = sheet.to_python(skip_empty_area=False, nrows=20)
         merges = getattr(sheet, "merged_cell_ranges", None) or ()
         columns, vendor_drawings, header_end = vendor_header_layout(header, merges, drawing_names, code_col_name)
+        validate_vendor_drawings(drawing_names, vendor_drawings, sheet_name=actual_sheet)
         usecols = sorted(columns)
         df_vendor = workbook.parse(
             sheet_name=actual_sheet, header=None, usecols=usecols, skiprows=header_end + 1,
@@ -343,6 +582,7 @@ def load_vendor_data_dynamic(excel_path, sheet_name, drawing_names, code_col_nam
 
     df_vendor = df_vendor.dropna(subset=[config.VENDOR_COL_CODE])
     df_vendor.attrs["vendor_drawings"] = vendor_drawings
+    df_vendor.attrs["sheet_name"] = actual_sheet
     return df_vendor
 
 # ==========================================
@@ -1015,6 +1255,12 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
     - Vòng 1 (Sheet 1): Bản vẽ AI vs Sheet 3. Bảng khối lượng Vendor.
     - Vòng 2 (Sheet 2): Bản vẽ AI (đã trừ SDV) vs Biên bản vật tư Gate Pass PDF.
     """
+    vendor_drawings = df_vendor.attrs.get(
+        "vendor_drawings", [col for col in drawing_columns if col in df_vendor]
+    )
+    validate_vendor_drawings(
+        drawing_columns, vendor_drawings, sheet_name=df_vendor.attrs.get("sheet_name", "")
+    )
     use_extra = 'VENDOR_EXTRA' in df_vendor.columns
     use_remark = 'VENDOR_REMARK' in df_vendor.columns
 
@@ -1121,9 +1367,12 @@ def reconcile_and_highlight(df_ai, df_vendor, output_excel_path, drawing_columns
                             ven_info = ", ".join(ven_variants)
                             reconcile_logs.append(
                                 f"Lệch BV {col_name}: AI [{ai_cond_str}]={total_ai_qty} | Vendor {ven_info}")
-                        else:
+                        elif key not in vendor_code_details[code]:
                             reconcile_logs.append(
                                 f"Lệch BV {col_name}: AI [{ai_cond_str}]={total_ai_qty} | Ven=0.0 (Không có dòng [{ai_cond_str}])")
+                        else:
+                            reconcile_logs.append(
+                                f"Lệch BV {col_name} (AI:{total_ai_qty} | Ven:0.0) [{ai_cond_str}]")
                     else:
                         note = f"Lệch BV {col_name} (AI:{total_ai_qty} | Ven:{vendor_qty})"
                         if is_g_code:
